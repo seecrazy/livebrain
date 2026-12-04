@@ -160,6 +160,13 @@
       </label>
       <div class="hint">两项都填即开始真推流（画面自动叠加 AI 标识与字幕，需本机完整版 ffmpeg）；密钥留空 = 保持上次保存</div>
     </div>
+    <div class="field">
+      <label for="su-danmu-room">弹幕接入 · B 站房间号（选填）</label>
+      <input id="su-danmu-room" placeholder="如 6（直播间地址末尾数字）" inputmode="numeric" spellcheck="false" autocomplete="off">
+      <label for="su-danmu-cookie">登录 Cookie（可选）</label>
+      <input id="su-danmu-cookie" type="password" placeholder="被风控(-352)时填 SESSDATA 可提升连通率；仅本机保存" autocomplete="new-password">
+      <div class="hint">填了房间号即接入真实弹幕/礼物/在线数（自动顶替模拟数据，连接状态看顶栏 chip）；线上连通性受 B 站风控影响，断开自动重连</div>
+    </div>
     <div class="drawer-foot">
       <button class="btn primary big" id="su-apply" onclick="applySetup()">应用并重启编排</button>
       <div class="hint err" id="su-err" hidden></div>

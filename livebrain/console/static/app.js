@@ -151,14 +151,19 @@ function renderTopbar(s) {
   const m = $("metric-chips");
   if (m) {
     const push = s.push || {};
+    const danmu = s.danmu || {};
+    const danmuLabel = { live: "实时", connecting: "连接中" }[danmu.status] || "✗";
     memo("metric-chips", [s.online, s.stats.danmu_last_min,
                           s.stats.replies_last_min,
-                          push.on, push.status, push.demo],
+                          push.on, push.status, push.demo,
+                          danmu.on, danmu.status],
          () => {
       m.innerHTML = [
         chip(`在线 <b>${s.online}</b>`, "online"),
         chip(`弹幕/分 <b>${s.stats.danmu_last_min ?? "-"}</b>`, ""),
         chip(`回复/分 <b>${s.stats.replies_last_min ?? "-"}</b>`, ""),
+        danmu.on ? chip(`弹幕源 <b>${danmuLabel}</b>`,
+                        danmu.status === "live" ? "mode-ai" : "rtmp-dead") : "",
         push.on ? chip(
             `推流 <b>${push.status === "alive" ? "✓" : "✗"}</b>${push.demo ? " · 模拟数据" : ""}`,
             push.status === "alive" ? "mode-ai" : "rtmp-dead") : "",
@@ -293,6 +298,10 @@ function humanizeAlert(raw) {
   if (m) return `人工接管（${m[1]}）`;
   m = s.match(/^STREAM_ERROR:(.+)$/);
   if (m) return `推流异常（${m[1]}）`;
+  m = s.match(/^BILI_DANMU_DOWN:(.*)$/);
+  if (m) return `B 站弹幕连接断开${m[1] ? `（${m[1]}）` : ""}，自动重连中`;
+  m = s.match(/^BILI_STOP_LIVE:/);
+  if (m) return "B 站侧显示已下播——检查直播间与推流状态";
   m = s.match(/^(\w+?):(.+)$/);
   if (m) return `${m[1].replace(/_/g, " ")}：${m[2]}`;
   return s;
@@ -581,6 +590,12 @@ function fillSetup(view) {
     ? `已保存 …${push.key_tail}（留空保持不变）`
     : "推流码（B 站「开始直播」后生成）";
   $("su-demo-feed").checked = push.demo_feed !== false;
+  const danmu = cur.danmu || {};
+  $("su-danmu-room").value = danmu.room_id || "";
+  $("su-danmu-cookie").value = "";
+  $("su-danmu-cookie").placeholder = danmu.has_cookie
+    ? "已保存（留空保持不变）"
+    : "登录 Cookie（可选，被风控时填 SESSDATA）";
 }
 
 $("su-format")?.addEventListener("change", () => {
@@ -670,6 +685,10 @@ async function applySetup() {
           server: $("su-push-server").value.trim(),
           key: $("su-push-key").value,                // 留空=服务端保持上次
           demo_feed: $("su-demo-feed").checked,
+        },
+        danmu: {
+          room_id: $("su-danmu-room").value.trim(),
+          cookie: $("su-danmu-cookie").value,         // 留空=服务端保持上次
         },
         llm: {
           enabled: $("su-llm-on").checked,

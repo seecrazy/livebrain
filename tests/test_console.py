@@ -6,6 +6,8 @@ import threading
 import time
 import urllib.request
 
+import pytest
+
 import livebrain.streaming.lowfi as lowfi
 from livebrain.console.__main__ import ConsoleRuntime
 from livebrain.streaming.lowfi import SpeechClip
@@ -456,6 +458,132 @@ def test_apply_push_success_masked_persist_and_keep(tmp_path, monkeypatch):
     with open(runtime.runtime_conf_path, encoding="utf-8") as fh:
         saved2 = json.load(fh)
     assert saved2["push"]["server"] == "" and saved2["push"]["key"] == key
+
+
+# ---------------------------------------------------------------- 弹幕接入（V4.7）
+class _FakeDanmuSource:
+    """按 BilibiliDanmaku 构造签名收参，让真工厂的 cookie 管线也被测到。"""
+
+    def __init__(self, room_id, on_event=None, on_status=None, cookie=""):
+        self.room_id = room_id
+        self.cookie = cookie
+        self.status = "connecting"
+        self.reconnects = 0
+        self.started = False
+        self.stopped = False
+
+    def start(self):
+        self.started = True
+        self.status = "live"
+
+    def stop(self):
+        self.stopped = True
+        self.status = "off"
+
+
+def test_apply_danmu_source_lifecycle(tmp_path, monkeypatch):
+    import livebrain.platform.bilibili as bili_mod
+    runtime = _mk_push_runtime(tmp_path)
+    created = []
+    real_init = _FakeDanmuSource.__init__
+
+    def spy_init(self, room_id, on_event=None, on_status=None, cookie=""):
+        created.append(room_id)
+        real_init(self, room_id, on_event, on_status, cookie)
+
+    monkeypatch.setattr(bili_mod, "BilibiliDanmaku",
+                        type("SpySource", (_FakeDanmuSource,),
+                             {"__init__": spy_init}))
+    ok, detail = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"danmu": {"room_id": "abc", "cookie": ""}}))
+    assert not ok and "房间号" in detail, "非数字房间号必须拒绝"
+
+    ok, detail = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"danmu": {"room_id": "6", "cookie": "SESSDATA=sec"}}))
+    assert ok and "弹幕接入房间 6" in detail
+    assert created == ["6"] and runtime.danmu_source.started
+    assert runtime.danmu_source.cookie == "SESSDATA=sec"
+    with open(runtime.runtime_conf_path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert saved["danmu"] == {"room_id": "6", "cookie": "SESSDATA=sec"}
+    view = runtime._setup_view()["current"]["danmu"]
+    assert view["room_id"] == "6" and view["has_cookie"] is True
+    assert "SESSDATA=sec" not in json.dumps(view), "cookie 不得回显"
+
+    # 留空 = 沿用上次保存的 cookie；房间号不变时也不重建源以外的状态
+    first = runtime.danmu_source
+    ok, _ = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"danmu": {"room_id": "6", "cookie": ""}}))
+    assert ok and runtime.danmu_source.cookie == "SESSDATA=sec"
+    assert runtime.danmu_source is not first and first.stopped, "热应用重建源"
+
+    # 清空房间号 = 停源；cookie 留档便于快速恢复
+    ok, _ = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"danmu": {"room_id": "", "cookie": ""}}))
+    assert ok and runtime.danmu_room == "" and runtime.danmu_source is None
+    with open(runtime.runtime_conf_path, encoding="utf-8") as fh:
+        saved2 = json.load(fh)
+    assert saved2["danmu"]["room_id"] == ""         and saved2["danmu"]["cookie"] == "SESSDATA=sec"
+    state = runtime._extra_state()["danmu"]
+    assert state == {"on": False, "room": "", "status": "off", "reconnects": 0}
+
+
+def test_drain_danmu_publishes_real_events(tmp_path):
+    runtime = _mk_push_runtime(tmp_path)
+    published = []
+    runtime.brain.bus.publish = published.append
+    fake = _FakeDanmuSource("6")
+    fake.status = "live"                     # 在线：指标与事件才放行
+    runtime.danmu_source = fake
+    runtime.danmu_room = "6"
+    runtime._danmu_q.put(("danmu", {"user_id": "42", "user_name": "观众甲",
+                                    "text": "好用吗"}))
+    runtime._danmu_q.put(("gift", {"user_id": "9", "user_name": "老板",
+                                   "gift": "火箭", "count": 2}))
+    runtime._danmu_q.put(("online", {"count": 66}))
+    runtime._danmu_q.put(("stop_live", {}))
+    runtime._last_danmu_metric = 0.0
+    runtime.loop.run_until_complete(runtime._drain_danmu())
+    kinds = [e.kind for e in published]
+    assert kinds.count("danmu") == 1 and kinds.count("gift") == 1
+    assert "metric" in kinds, "真实在线数要按节流转成指标事件"
+    metric = [e for e in published if e.kind == "metric"][0]
+    assert metric.payload["online"] == 66
+    assert metric.payload["stock_ratio"] == pytest.approx(
+        runtime._stock_ratio), "真实模式不伪造库存衰减"
+    assert any(a.startswith("BILI_STOP_LIVE:") for a in runtime.brain.alerts)
+    danmu = [e for e in published if e.kind == "danmu"][0]
+    assert danmu.payload["text"] == "好用吗"
+    gift = [e for e in published if e.kind == "gift"][0]
+    assert gift.payload["gift"] == "火箭" and gift.payload["count"] == 2
+
+
+def test_feed_skips_simulation_when_danmu_live(tmp_path):
+    """真实弹幕在线：即使模拟开关开着，也不再伪造弹幕/礼物/在线。"""
+    runtime = _mk_push_runtime(tmp_path)
+    published = []
+    runtime.brain.bus.publish = published.append
+    runtime.demo_feed = True
+    runtime._last_danmu = runtime._last_gift = runtime._last_metric = 0.0
+    fake = _FakeDanmuSource("6")
+    runtime.danmu_source = fake
+    fake.status = "dead"                        # 先断线：模拟照常
+    runtime.loop.run_until_complete(runtime._feed())
+    assert published, "弹幕源断线时演示数据应兜底"
+    published.clear()
+    fake.status = "live"                        # 在线：模拟让位
+    runtime._last_danmu = runtime._last_gift = runtime._last_metric = 0.0
+    runtime.loop.run_until_complete(runtime._feed())
+    assert published == []
+
+
+def test_saved_danmu_conf_attrs(tmp_path):
+    runtime = _mk_push_runtime(tmp_path, danmu_conf={"room_id": "6",
+                                                     "cookie": "SESSDATA=x"})
+    assert runtime.danmu_room == "6"
+    assert runtime._saved_danmu_cookie == "SESSDATA=x"
+    state = runtime._extra_state()["danmu"]
+    assert state["on"] is True and state["room"] == "6"         and state["status"] == "off", "run() 启动前源未起，状态 off"
 
 
 def test_saved_push_conf_autoloads(tmp_path):

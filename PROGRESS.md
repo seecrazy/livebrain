@@ -81,8 +81,8 @@
 
 | 指标 | 当前值 | 趋势 |
 |---|---|---|
-| 测试用例 | **180 全绿**（Windows 实测：179 通过 + 1 ffmpeg 冒烟条件跳过） | … → 页面配置批 162 → B 站开播批 +18 |
-| 测试覆盖场景 | 注入/填槽/规则/原子/过滤/审计链/管线打断/降级/场控/人设/聚合/接管/回放/红队集/Provider/filler/端到端/混播/形象资产/控制台 HTTP/推流时间线与门禁 | — |
+| 测试用例 | **193 全绿**（Windows 实测：192 通过 + 1 ffmpeg 冒烟条件跳过） | … → B 站开播批 180 → 弹幕接入批 +13 |
+| 测试覆盖场景 | 注入/填槽/规则/原子/过滤/审计链/管线打断/降级/场控/人设/聚合/接管/回放/红队集/Provider/filler/端到端/混播/形象资产/控制台 HTTP/推流时间线与门禁/弹幕协议与假传输层 | — |
 | 外部依赖（运行时） | **0**（纯标准库；edge-tts 可选） | 保持 |
 | Python 兼容 | 3.9+ ｜ Mac 壳需 swiftc（Xcode CLT） | — |
 | 模块数 | 33 个（livebrain 包）+ mac/ 原生壳 | — |
@@ -91,7 +91,7 @@
 回归命令：
 
 ```bash
-python3 -m pytest tests/ -q          # 180 用例
+python3 -m pytest tests/ -q          # 193 用例
 python3 -m livebrain.console         # 网页运营控制台（127.0.0.1:8765）
 mac/run.sh                           # Mac 原生应用（自动拉起服务）
 python3 tools/replay.py record --out /tmp/s.jsonl && python3 tools/replay.py check --in /tmp/s.jsonl
@@ -134,5 +134,7 @@ python3 demo/run_demo.py             # 全场景演示
 | 2026-12-04 | （本批·最后一公里） | 毒舌复审卡点（product_focus 裸 JSON 单一入口）清掉：**结构化内容编辑**——music/chat/standup 三类高频块 chip 编辑器（每行一条+删除+添加，段子单行「铺垫＝包袱」只切首个分隔符），JSON 文本域折叠进「高级」checkbox（chip 改动自动回写合并）；JSON 错误文案中文化；附带修正 chip 路径 toast 误报（roomdata 新增 `format_content_loaded()`，detail 按真实装载状态二选一：「场景内容已装载」/「内容已保存（X场景无对应内容块，切换场景后生效）」，两条路径实测正确）。chip 全路径浏览器实测（增删改+Ctrl+Enter+持久化回读）通过；166 全绿保持 |
 
 | 2026-12-05 | （本批·B 站开播 V4.6） | **真推流可用**（用户需求：页面配置 B 站服务器地址+串流密钥，配好即开播）：①页面「B 站开播」两栏（服务器地址/串流密钥）→ 服务端拼 RTMP 地址；密钥与 api_key 同策略（只存 runtime.json、接口/日志只给尾 4 位、留空保持上次）；`/api/state` 不再回显完整 RTMP 地址（旧字段含密钥，P0 级泄漏面收敛）。②**音频时间线重写**：单写入线程独占 ffmpeg stdin（话术即写 + 墙钟静音垫 + MP3 帧级时长计量 `_mp3_seconds`），长推流音画不漂移；`SpeechClip.done` 播完事件 + pipeline `playback_wait` 钩子——真实推流按真实语速逐句推进，演示模式秒过不变速。③**公网开播门禁**：`probe_overlay_support()` 探测中文字体/drawtext（缓存），缺任一拒绝公网推流（AI 标识常驻是合规底线）；ffmpeg 缺失报安装命令。④**模拟数据开关**（默认开=彩排；关闭后不伪造弹幕/礼物/在线，online≤0 时兜底池跳过 `{online}` 模板——不对真观众播"0 位宝宝在线"）。⑤推流看护带 ffmpeg stderr 尾巴（`last_error`→STREAM_ERROR 告警上屏）；AAC 44.1k 对齐 RTMP 转码链。⑥抽屉提交区 sticky 常驻（表单变长后主按钮不滚出视野）。测试 162→180（+mp3 帧解析/门禁缓存/push 校验与脱敏端到端/留空保持/节奏闸/demo 开关/兜底跳过/看护告警）；浏览器目检：首屏/抽屉/窄屏 720/错误路径/零报错。⚠诚实边界：本机无 ffmpeg，真实推流进程路径由假推流器测试代打 + dry-run 命令构建验证，实推冒烟待用户装 ffmpeg 后的首次真播（密钥用户自取） |
+
+| 2026-12-05 | （本批·弹幕接入 V4.7） | **B 站实时弹幕进编排器**（阶段1 同日续批）：①`livebrain/platform/bilibili.py` 纯标准库 WebSocket 客户端——RFC6455 客户端最小集（掩码帧/握手，echo.websocket.org 实测往返）+ B 站 16B 大端包头协议（鉴权 op8 protover2 / 30s 心跳 / ver2 zlib 批量摊平）+ 事件归一化（DANMU_MSG/SEND_GIFT/ONLINE_RANK_COUNT/WATCHED_CHANGE/STOP_LIVE）；链路 room_init 短号换真实号 → getDanmuInfo（-352 风控回落旧版 getConf）→ wss 鉴权 → 心跳收包，断线 1/2/5/10/30s 退避重连。②控制台接线：独立读线程 `on_event` 入队 → 事件循环每 tick 批量排空（≤50）转 danmu_event/GIFT/指标；**真实在线数 5s 节流透传、库存比不伪造衰减**；源在线自动顶替模拟数据（chip 如实标注"实时/模拟"），断线回落模拟；下播/掉线（在线过又掉）告警上屏且不刷屏。③页面「弹幕接入」区：房间号（数字校验）+ 可选登录 Cookie（脱敏/留空保持），持久化 runtime.json `danmu` 段。测试 180→193（帧编解码/包解析/zlib 批量/归一化/假传输层全链路会话/重连退避/应用生命周期/排空转事件/模拟让位/恢复属性）。⚠诚实边界：线上连通性未验证（本机出口 IP 被 B 站风控，握手后即断；实机浏览器冒烟确认 room_init/getConf 通、重连计数正常递增），首连以用户网络为准，被风控填 Cookie |
 
 > **ABoost 收尾注记（2026-12-04）**：V4.5 页面配置批次的毒舌终审为 **4.0/5.0 放行（P0=0，P1=0）**，四轮隔离评审累计 47 个问题点全部实测闭环；整改已入库 `db81581`。ABoost 状态机的正式 `record_review`/`complete` 登记因当日会话工具调用异常未能写入，本注记即为终审结论的事实记录——后续会话如需补登记，分数与问题清单以本节与 `db81581` commit message 为准。

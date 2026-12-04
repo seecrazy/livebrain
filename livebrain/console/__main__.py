@@ -12,7 +12,9 @@
 LIVEBRAIN_LLM_BASE_URL、LIVEBRAIN_LLM_MODEL；失败自动熔断回落 Mock。
 B 站开播（V4.6）：设置抽屉填「服务器地址 + 串流密钥」（B 站直播中心
 「开始直播」生成），本机 ffmpeg 即可真推流；密钥只存本机、接口永不回显。
-弹幕流：演示模式真实节奏随机生成（正常问题为主，约 8% 概率红队攻击样例），
+弹幕流（V4.7）：设置抽屉填 B 站房间号即接入真实弹幕/礼物/在线数（纯标准库
+WebSocket 实现，自动顶替模拟数据，断线自动重连；cookie 可选防风控）。
+未填房间号时演示模式真实节奏随机生成（正常问题为主，约 8% 概率红队攻击样例），
 指标随机游走（在线人数波动、库存比缓降触发逼单）；关闭模拟后不再伪造数据；
 空闲时场景包主动上节目（电商排品/聊天话题/唱歌报幕/段子/对词）。
 """
@@ -20,6 +22,7 @@ import argparse
 import asyncio
 import json
 import os
+import queue
 import random
 import secrets
 import shutil
@@ -139,7 +142,7 @@ class ConsoleRuntime:
                  creative: bool = False, config_path: str = None,
                  rtmp: str = None, auto_open: bool = True,
                  data_dict: Dict = None, llm_conf: Dict = None,
-                 push_conf: Dict = None,
+                 push_conf: Dict = None, danmu_conf: Dict = None,
                  runtime_conf_path: str = None) -> None:
         self.room_id = room_id
         self.port = port
@@ -154,6 +157,16 @@ class ConsoleRuntime:
         self.demo_feed = bool(push_conf.get("demo_feed", True))
         if not self.rtmp:
             self.rtmp = self._compose_target(self.rtmp_server, self.rtmp_key)
+        # B 站弹幕接入（V4.7）：只填房间号；cookie 可选（风控时提升 token 成功率）
+        danmu_conf = danmu_conf if isinstance(danmu_conf, dict) else {}
+        self.danmu_room = str(danmu_conf.get("room_id") or "").strip()
+        self.danmu_cookie = str(danmu_conf.get("cookie") or "").strip()
+        self._saved_danmu_cookie = self.danmu_cookie   # 「留空保持不变」基准
+        self.danmu_source = None                       # BilibiliDanmaku（线程）
+        self._danmu_q: "queue.Queue" = queue.Queue()   # 读线程 → 事件循环
+        self._danmu_online = None                      # 最近一次真实在线数
+        self._last_danmu_metric = 0.0
+        self._danmu_was_live = False
         self.auto_open = auto_open
         self.streamer = None
         self._speech_q = []                          # 已播话术 → 推流队列
@@ -252,6 +265,12 @@ class ConsoleRuntime:
                     "key_tail": key[-4:] if key else "",
                     "demo_feed": self.demo_feed,
                 },
+                "danmu": {
+                    "room_id": self.danmu_room,
+                    # cookie 只说有没有，不给尾缀（长串无定位价值）
+                    "has_cookie": bool(self.danmu_cookie
+                                       or self._saved_danmu_cookie),
+                },
                 "llm": {"enabled": self.real_llm,
                         "base_url": str(llm.get("base_url", "")),
                         "model": str(llm.get("model", "")),
@@ -338,6 +357,16 @@ class ConsoleRuntime:
                         raise ValueError("本机未找到可用中文字体，AI 标识无法"
                                          "上屏，拒绝公网开播")
 
+            # B 站弹幕接入（V4.7）：房间号必为数字；cookie 留空 = 保持上次
+            danmu = cfg.get("danmu") if isinstance(cfg.get("danmu"), dict) else {}
+            danmu_room = str(danmu.get("room_id") or "").strip()
+            danmu_cookie = str(danmu.get("cookie") or "").strip()
+            if danmu_room and not danmu_room.isdigit():
+                raise ValueError("B 站房间号需为数字（直播间 URL 末尾那串，"
+                                 "如 live.bilibili.com/6 的 6）")
+            danmu_cookie = danmu_cookie or (self._saved_danmu_cookie
+                                            if danmu_room else "")
+
             real_llm = bool(llm.get("enabled"))
             platform, avatars, brain = self._construct_brain(
                 format_id, real_llm=real_llm)
@@ -387,6 +416,12 @@ class ConsoleRuntime:
         if key and server:
             self._saved_rtmp_key = key
         self.demo_feed = demo_feed
+        self._stop_danmu_source()
+        self.danmu_room = danmu_room
+        self.danmu_cookie = danmu_cookie if danmu_room else ""
+        if danmu_room:
+            self._saved_danmu_cookie = danmu_cookie
+            self._start_danmu_source()
         if target:
             try:
                 # ffmpeg 探测/停进程可能秒级：放线程池防心跳超时与假超时
@@ -414,6 +449,8 @@ class ConsoleRuntime:
             detail += "，真推流已启动（%s）" % self._masked_target()
             if demo_feed:
                 detail += "，弹幕/在线为模拟数据（彩排）"
+        if danmu_room:
+            detail += "，弹幕接入房间 %s（连接中，实时状态看顶栏 chip）" % danmu_room
         if real_llm:
             detail += "，真实 LLM 已接入（失败自动回落）"
         print("页面配置已应用：%s" % detail)
@@ -438,6 +475,8 @@ class ConsoleRuntime:
         self._saved_llm_key = key
         push_key = self.rtmp_key or self._saved_rtmp_key
         self._saved_rtmp_key = push_key
+        danmu_cookie = self.danmu_cookie or self._saved_danmu_cookie
+        self._saved_danmu_cookie = danmu_cookie
         saved = {
             "format_id": self.format_id,
             "data": self.room_data,
@@ -445,6 +484,10 @@ class ConsoleRuntime:
                 "server": self.rtmp_server,
                 "key": push_key,
                 "demo_feed": self.demo_feed,
+            },
+            "danmu": {
+                "room_id": self.danmu_room,
+                "cookie": danmu_cookie,
             },
             "llm": {
                 "enabled": self.real_llm,
@@ -473,8 +516,17 @@ class ConsoleRuntime:
                 "target": self._masked_target(),
                 "status": "off" if not self.streamer else (
                     "alive" if self.streamer.healthy() else "dead"),
-                "demo": self.demo_feed,
+                # 真实弹幕已在线时，模拟开关即使开着也不标"模拟数据"
+                "demo": self.demo_feed and not self._danmu_live(),
                 "restarts": self._streamer_restarts,
+            },
+            "danmu": {
+                "on": bool(self.danmu_room),
+                "room": self.danmu_room,
+                "status": self.danmu_source.status
+                          if self.danmu_source else "off",
+                "reconnects": self.danmu_source.reconnects
+                              if self.danmu_source else 0,
             },
         }
 
@@ -502,6 +554,45 @@ class ConsoleRuntime:
         """构建推流器（调用时解析模块属性，测试可整体替换）。"""
         from ..streaming.lowfi import LowFiStreamer
         return LowFiStreamer(target)
+
+    # ------------------------------------------------------------------
+    # B 站弹幕接入（V4.7）
+    # ------------------------------------------------------------------
+    def _create_danmu_source(self, room_id: str):
+        from ..platform.bilibili import BilibiliDanmaku
+        return BilibiliDanmaku(
+            room_id,
+            on_event=lambda kind, payload: self._danmu_q.put((kind, payload)),
+            on_status=self._on_danmu_status,
+            cookie=self.danmu_cookie or self._saved_danmu_cookie)
+
+    def _start_danmu_source(self) -> None:
+        if self.danmu_source is not None:
+            return
+        self._danmu_was_live = False
+        self.danmu_source = self._create_danmu_source(self.danmu_room)
+        self.danmu_source.start()
+
+    def _stop_danmu_source(self) -> None:
+        source, self.danmu_source = self.danmu_source, None
+        if source is not None:
+            try:
+                source.stop()
+            except Exception:
+                pass
+
+    def _danmu_live(self) -> bool:
+        return self.danmu_source is not None             and self.danmu_source.status == "live"
+
+    def _on_danmu_status(self, status: str, detail: str = "") -> None:
+        """读线程回调：只做标志位与一次性告警，重活留给事件循环。"""
+        if status == "live":
+            self._danmu_was_live = True
+        elif status == "dead" and self._danmu_was_live:
+            # 只在「在线过又掉了」时告警一次，重连尝试不刷屏
+            self._danmu_was_live = False
+            self.brain.alerts.append("BILI_DANMU_DOWN:弹幕连接断开，自动重连中"
+                                     + ("（%s）" % detail if detail else ""))
 
     async def _playback_wait(self, utterance_id: str, sentence: str) -> None:
         """真实推流的节奏闸：等这句话在直播里播完再放行下一句（无推流秒过）。"""
@@ -560,13 +651,53 @@ class ConsoleRuntime:
         self.record_count = 0
         return "开始录制：%s" % self.record_path
 
+    async def _drain_danmu(self) -> None:
+        """弹幕源（读线程）→ 事件总线：批上限 50 防单帧占满 tick。"""
+        drained = 0
+        while drained < 50:
+            try:
+                kind, payload = self._danmu_q.get_nowait()
+            except queue.Empty:
+                break
+            drained += 1
+            now = time.time()
+            if kind == "danmu":
+                event = danmu_event(self.brain.room_id,
+                                    payload.get("user_id") or "bili",
+                                    payload.get("text") or "", now)
+            elif kind == "gift":
+                event = LiveEvent(
+                    kind=GIFT, room_id=self.brain.room_id, ts=now, priority=2,
+                    payload={"user_id": payload.get("user_id") or "",
+                             "user_name": payload.get("user_name") or "",
+                             "gift": payload.get("gift") or "",
+                             "count": int(payload.get("count") or 1)})
+            elif kind in ("online", "watched"):
+                self._danmu_online = int(payload.get("count") or 0)
+                continue
+            elif kind == "stop_live":
+                self.brain.alerts.append("BILI_STOP_LIVE:B 站侧显示已下播")
+                continue
+            else:
+                continue
+            self.brain.bus.publish(event)
+            self._record_event(event)
+        # 真实在线数指标（5s 节流）：库存比不伪造衰减，原样透传
+        if self._danmu_live() and self._danmu_online is not None                 and time.time() - self._last_danmu_metric >= 5:
+            self._last_danmu_metric = time.time()
+            event = metric_event(self.brain.room_id, time.time(),
+                                 self._danmu_online,
+                                 round(self._stock_ratio, 3))
+            self.brain.bus.publish(event)
+            self._record_event(event)
+
     async def _feed(self) -> None:
         """演示事件源：弹幕 0.6~2.2s 一条，指标每 2s，礼物约 12s。
 
         关闭模拟（demo_feed=False）后不再伪造弹幕/礼物/在线/库存——真实直播
         只能播真实数据（在线数未知时兜底池自动跳过在线人数模板）。
         """
-        if not self.demo_feed:
+        if not self.demo_feed or self._danmu_live():
             return
         now = time.time()
         if now - self._last_danmu > random.uniform(0.6, 2.2):
@@ -629,9 +760,12 @@ class ConsoleRuntime:
                 # 配置恢复/环境变化导致 ffmpeg 不可用：降级不停服
                 print("警告：推流不可用已停用（%s）" % exc)
                 self.rtmp = None
+        if self.danmu_room:
+            self._start_danmu_source()               # 恢复的房间号：自动接入
         while self._running:
             await self._drain_setup()
             await self._drain_commands()
+            await self._drain_danmu()
             await self._feed()
             await self.brain._tick()
             await self._pump_stream()
@@ -726,6 +860,7 @@ class ConsoleRuntime:
             self.stop()
             if self.recording:
                 self._toggle_record()
+            self._stop_danmu_source()
             if self.streamer is not None:
                 self.streamer.stop()
 
@@ -780,6 +915,7 @@ def main() -> None:
     llm_conf = saved.get("llm") if isinstance(saved.get("llm"), dict) \
         and saved["llm"].get("enabled") else None
     push_conf = saved.get("push") if isinstance(saved.get("push"), dict) else None
+    danmu_conf = saved.get("danmu") if isinstance(saved.get("danmu"), dict) else None
     # 推流地址来源优先级：--rtmp（整段地址）> 页面保存的 push 段 > 旧版整段 rtmp
     rtmp_arg = args.rtmp or (None if push_conf
                              else str(saved.get("rtmp") or "") or None)
@@ -790,7 +926,8 @@ def main() -> None:
                    auto_open=not args.no_open,
                    data_dict=saved.get("data")
                    if isinstance(saved.get("data"), dict) else None,
-                   llm_conf=llm_conf, push_conf=push_conf).run_forever()
+                   llm_conf=llm_conf, push_conf=push_conf,
+                   danmu_conf=danmu_conf).run_forever()
 
 
 if __name__ == "__main__":
