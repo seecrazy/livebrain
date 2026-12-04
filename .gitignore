@@ -7,3 +7,4 @@ demo/audit_demo.jsonl
 .DS_Store
 recordings/
 .zcode/
+config/runtime.json

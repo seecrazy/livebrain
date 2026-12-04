@@ -24,7 +24,7 @@ from ..decision.knowledge_store import KnowledgeDoc
 
 
 def load_room_data(brain, path: str) -> Tuple[int, int]:
-    """加载直播间数据：返回 (商品数, 知识条数)。首个商品自动设为当前讲品。
+    """加载直播间数据（文件版）：返回 (商品数, 知识条数)。首个商品自动设为当前讲品。
 
     场景内容块只在 brain.format 对应场景时装载（如 music.whitelist 只在
     --format music 时生效）。校验失败抛 ValueError（开播前发现，好过直播中翻车）。
@@ -34,6 +34,13 @@ def load_room_data(brain, path: str) -> Tuple[int, int]:
             data = json.load(fh)
         except json.JSONDecodeError as exc:
             raise ValueError("直播间数据 JSON 解析失败：%s" % exc)
+    return load_room_dict(brain, data)
+
+
+def load_room_dict(brain, data: Any) -> Tuple[int, int]:
+    """加载直播间数据（对象版，控制台页面配置走这里）：校验与文件版完全一致。"""
+    if not isinstance(data, dict):
+        raise ValueError("直播间数据必须是 JSON 对象")
 
     products = data.get("products", [])
     if not isinstance(products, list):

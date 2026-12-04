@@ -367,6 +367,7 @@ async function refresh() {
 
 /* 快捷键：T=接管 R=交回（带修饰键的组合留给浏览器/系统快捷键，避免误触） */
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeSetup(); return; }   // 抽屉内输入时也可关
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
   if (e.key === "t" || e.key === "T") takeover();
@@ -374,6 +375,131 @@ document.addEventListener("keydown", (e) => {
     postControl("rehandoff");
   }
 });
+
+/* ---------- 开播设置抽屉（零参数启动，一切在页面上配）---------- */
+const FORMAT_DESC = {
+  ecommerce: "商品讲解 / 快轨价格 / 逼单原子，内置演示商品",
+  chat: "话题库冷场自动接续，礼物感谢陪伴风",
+  music: "点歌入队 + 版权白名单（未授权婉拒）",
+  standup: "段子库轮转，被打断的段子回炉重讲",
+  crosstalk: "A 逗哏 / B 捧哏对词轮转",
+};
+let setupTpl = "";        // 当前 textarea 里的模板串（未被用户改过时随场景切换）
+let setupTemplates = {};  // 服务端下发的各场景模板
+
+function setDrawer(open) {
+  $("drawer-mask").hidden = !open;
+  $("setup-drawer").hidden = !open;
+}
+
+function closeSetup() {
+  if (!$("setup-drawer").hidden) setDrawer(false);
+}
+
+async function openSetup() {
+  setDrawer(true);
+  const errBox = $("su-err");
+  errBox.hidden = true;
+  try {
+    const res = await fetch("/api/setup?token=" + encodeURIComponent(TOKEN),
+                            { cache: "no-store" });
+    if (!res.ok) throw new Error("setup " + res.status);
+    fillSetup(await res.json());
+  } catch (err) {
+    errBox.textContent = "配置读取失败（连接异常）";
+    errBox.hidden = false;
+  }
+}
+
+function fillSetup(view) {
+  const cur = view.current || {};
+  setupTemplates = view.templates || {};
+  const sel = $("su-format");
+  sel.innerHTML = (view.formats || []).map((f) =>
+    `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join("");
+  sel.value = cur.format_id || "ecommerce";
+  $("su-format-desc").textContent = FORMAT_DESC[sel.value] || "";
+  const data = cur.data && Object.keys(cur.data).length
+    ? JSON.stringify(cur.data, null, 2)
+    : JSON.stringify(setupTemplates[sel.value] || {}, null, 2);
+  const box = $("su-data");
+  box.value = data;
+  setupTpl = data;
+  const llm = cur.llm || {};
+  $("su-llm-on").checked = !!llm.enabled;
+  $("su-llm-url").value = llm.base_url || "";
+  $("su-llm-model").value = llm.model || "";
+  $("su-llm-key").value = "";
+  $("su-llm-key").placeholder = llm.has_key ? "已保存（留空保持不变）" : "API Key（仅保存在本机）";
+  $("su-rtmp").value = cur.rtmp || "";
+}
+
+$("su-format")?.addEventListener("change", () => {
+  const fid = $("su-format").value;
+  $("su-format-desc").textContent = FORMAT_DESC[fid] || "";
+  const box = $("su-data");
+  if (box.value === setupTpl) {                       // 用户没改过才跟场景换模板
+    const next = JSON.stringify(setupTemplates[fid] || {}, null, 2);
+    box.value = next;
+    setupTpl = next;
+  }
+});
+$("su-data")?.addEventListener("input", () => {
+  $("su-data-err").hidden = true;                     // 一改就把上次的校验错收掉
+});
+
+async function applySetup() {
+  const dataErr = $("su-data-err");
+  const errBox = $("su-err");
+  dataErr.hidden = true;
+  errBox.hidden = true;
+  let data = $("su-data").value.trim();
+  if (data && data === setupTpl.trim()) data = "";    // 模板原样未改 = 不提交内容
+  if (data) {
+    try { JSON.parse(data); }
+    catch (err) {
+      dataErr.textContent = "JSON 语法错误：" + err.message;
+      dataErr.hidden = false;
+      return;
+    }
+  }
+  const btn = $("su-apply");
+  btn.disabled = true;
+  btn.textContent = "应用中…";
+  try {
+    const res = await fetch("/api/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "X-LiveBrain-Token": TOKEN },
+      body: JSON.stringify({
+        format_id: $("su-format").value,
+        data: data || null,
+        rtmp: $("su-rtmp").value.trim(),
+        llm: {
+          enabled: $("su-llm-on").checked,
+          base_url: $("su-llm-url").value.trim(),
+          model: $("su-llm-model").value.trim(),
+          api_key: $("su-llm-key").value,             // 留空=服务端保持上次
+        },
+      }),
+    });
+    const result = await res.json();
+    if (result.ok) {
+      showToast(result.detail || "配置已应用");
+      closeSetup();
+      refresh();
+    } else {
+      errBox.textContent = result.detail || result.error || "未知错误";
+      errBox.hidden = false;
+    }
+  } catch (err) {
+    errBox.textContent = "应用失败（连接异常）";
+    errBox.hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "应用并重启编排";
+  }
+}
 
 /* 连接与心跳监测（批1 可靠性） */
 let failCount = 0;

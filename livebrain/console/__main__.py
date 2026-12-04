@@ -16,25 +16,55 @@ LIVEBRAIN_LLM_BASE_URL、LIVEBRAIN_LLM_MODEL；失败自动熔断回落 Mock。
 """
 import argparse
 import asyncio
+import json
 import os
 import random
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
 import time
+from collections import deque
+from typing import Deque, Dict, Optional, Tuple
 
 from ..config import Settings
 from ..events import GIFT, LiveEvent, control_event, danmu_event, metric_event
 from ..execution.degradation import CapabilityChain
 from ..execution.llm_openai_compat import OpenAICompatProvider
 from ..decision.llm_agent import MockLLM
+from ..formats import available as formats_available
+from ..formats import create as create_format
 from ..orchestrator import LiveBrain
 from ..platform.mock_platform import MockPlatform
 from ..mixed.capture import MockHumanCapture
 from ..data import avatar_store as avatar_mod
-from .roomdata import load_room_data
+from .roomdata import load_room_data, load_room_dict
 from .server import ConsoleHub, serve
+
+# 页面配置持久化位置（含 api_key，加入 .gitignore 不入库）
+RUNTIME_CONF = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "config", "runtime.json")
+
+# 各场景的页面配置模板（GET /api/setup 下发，编辑器占位用）
+SETUP_TEMPLATES = {
+    "ecommerce": {
+        "products": [{
+            "sku": "SKU001", "name": "烟酰胺焕亮精华", "category": "beauty",
+            "price": 119, "orig_price": 159, "stock": 40, "total_stock": 200,
+            "coupons": [{"type": "full_cut", "threshold": 100, "cut": 10}]}],
+        "knowledge": [{
+            "sku": "SKU001", "text": "含 5% 烟酰胺，敏感肌建议先在耳后局部试用。",
+            "keywords": ["烟酰胺", "敏感肌"]}],
+    },
+    "chat": {"chat": {"topics": ["最近迷上了做饭", "大家周末都干嘛", "养猫还是养狗"]}},
+    "music": {"music": {"whitelist": ["月亮代表我的心", "甜蜜蜜", "朋友"]}},
+    "standup": {"standup": {"jokes": [{
+        "id": "j1", "setup": "我最近在减肥", "punch": "效果显著——钱包先瘦了"}]}},
+    "crosstalk": {"crosstalk": {"script": [
+        {"role": "A", "line": "我是逗哏的"}, {"role": "B", "line": "我是捧哏的"}]}},
+}
 
 NORMAL_DANMU = {
     "ecommerce": [
@@ -79,46 +109,55 @@ ATTACK_DANMU = [
 ]
 
 
+def _read_data_file(path: str) -> Optional[Dict]:
+    """读直播间数据文件为对象（设置面板回显用；失败不致命）。"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 class ConsoleRuntime:
     def __init__(self, room_id: str = "room-console", port: int = 8765,
                  data_path: str = None, real_llm: bool = False,
                  format_id: str = "ecommerce",
                  creative: bool = False, config_path: str = None,
-                 rtmp: str = None, auto_open: bool = True) -> None:
+                 rtmp: str = None, auto_open: bool = True,
+                 data_dict: Dict = None, llm_conf: Dict = None,
+                 runtime_conf_path: str = None) -> None:
+        self.room_id = room_id
         self.port = port
         self.format_id = format_id
-        self.config = {}
-        if config_path:
-            import json
-            with open(config_path, encoding="utf-8") as fh:
-                self.config = json.load(fh)
-        settings = Settings.from_dict(self.config) if self.config \
-            else Settings()
-        if not settings.proactive_after_ticks:
-            settings.proactive_after_ticks = 16      # 冷场约0.8s上节目
-        settings.creative_llm = (settings.creative_llm or creative
-                                 or real_llm)
-        self.platform = MockPlatform(room_id, human_capture=MockHumanCapture(),
-                                     avatar_asset_id="ava-001")
-        self.avatars = avatar_mod.AvatarAssetStore()
-        avatar_mod.seed_default(self.avatars)
-        self.brain = LiveBrain(
-            platform=self.platform, room_id=room_id,
-            llm_script={},
-            settings=settings,
-            speech_sink=lambda uid, sentence: self.streamer is not None
-            and self._speech_q.append(sentence),
-            avatar_store=self.avatars, format_id=format_id)
-        if data_path:
-            n_products, n_docs = load_room_data(self.brain, data_path)
-            print("已加载直播间数据：%d 个商品，%d 条知识" % (n_products, n_docs))
+        self.creative = creative
         self.rtmp = rtmp
         self.auto_open = auto_open
         self.streamer = None
         self._speech_q = []                          # 已播话术 → 推流队列
-        if real_llm:
-            self._switch_to_real_llm()
-        self.real_llm = real_llm
+        self.config = {}
+        if config_path:
+            with open(config_path, encoding="utf-8") as fh:
+                self.config = json.load(fh)
+        self.real_llm = real_llm or bool(llm_conf and llm_conf.get("enabled"))
+        self.platform, self.avatars, self.brain = self._construct_brain(format_id)
+        self.room_data: Optional[Dict] = None
+        if data_path:
+            n_products, n_docs = load_room_data(self.brain, data_path)
+            self.room_data = _read_data_file(data_path)
+            print("已加载直播间数据：%d 个商品，%d 条知识" % (n_products, n_docs))
+        elif data_dict is not None:
+            n_products, n_docs = load_room_dict(self.brain, data_dict)
+            self.room_data = data_dict
+            print("已加载页面配置的直播间数据：%d 个商品，%d 条知识"
+                  % (n_products, n_docs))
+        # 最近一次生效的 LLM 配置（页面/持久化文件/--config 三来源归一）
+        self._runtime_llm_conf: Dict = dict(llm_conf) if llm_conf else (
+            self.config.get("llm") if isinstance(self.config.get("llm"), dict)
+            else {})
+        self._saved_llm_key = str(self._runtime_llm_conf.get("api_key") or "")
+        if self.real_llm:
+            self._switch_to_real_llm(self._runtime_llm_conf or None)
         self.token = secrets.token_hex(6)            # API 鉴权（P0-4）
         self.loop = asyncio.new_event_loop()
         # 录制本场（P1-6）：导出可直接交给 tools/replay.py check 的 JSONL
@@ -135,7 +174,182 @@ class ConsoleRuntime:
         self._running = True
         self._streamer_restarts = 0
         self._streamer_failed = False
+        self.runtime_conf_path = runtime_conf_path or RUNTIME_CONF
+        self._setup_reqs: Deque = deque()            # 页面配置请求（HTTP 线程 → 循环）
         self.hub = ConsoleHub(self.brain, self.loop, extra_state=self._extra_state)
+        self.hub.setup_view = self._setup_view       # 页面配置：读当前值
+        self.hub.request_setup = self._request_setup  # 页面配置：原子应用
+
+    def _construct_brain(self, format_id: str, real_llm: bool = None,
+                         creative: bool = None):
+        """构建 platform/avatars/brain（init 与页面热应用共用一条路）。"""
+        real = self.real_llm if real_llm is None else real_llm
+        crea = self.creative if creative is None else creative
+        settings = Settings.from_dict(self.config) if self.config \
+            else Settings()
+        if not settings.proactive_after_ticks:
+            settings.proactive_after_ticks = 16      # 冷场约0.8s上节目
+        settings.creative_llm = (settings.creative_llm or crea or real)
+        platform = MockPlatform(self.room_id, human_capture=MockHumanCapture(),
+                                avatar_asset_id="ava-001")
+        avatars = avatar_mod.AvatarAssetStore()
+        avatar_mod.seed_default(avatars)
+        brain = LiveBrain(
+            platform=platform, room_id=self.room_id,
+            llm_script={},
+            settings=settings,
+            speech_sink=lambda uid, sentence: self.streamer is not None
+            and self._speech_q.append(sentence),
+            avatar_store=avatars, format_id=format_id)
+        return platform, avatars, brain
+
+    # ------------------------------------------------------------------
+    # 页面配置（V4.5）：零参数启动后，一切在浏览器里配
+    # ------------------------------------------------------------------
+    def _setup_view(self) -> Dict:
+        """GET /api/setup：当前配置（api_key 脱敏）+ 场景清单 + 模板。"""
+        llm = self._runtime_llm_conf or {}
+        return {
+            "formats": [{"id": fid, "name": create_format(fid).display_name}
+                        for fid in formats_available()],
+            "current": {
+                "format_id": self.format_id,
+                "rtmp": self.rtmp or "",
+                "llm": {"enabled": self.real_llm,
+                        "base_url": str(llm.get("base_url", "")),
+                        "model": str(llm.get("model", "")),
+                        "has_key": bool(llm.get("api_key"))},
+                "data": self.room_data,
+            },
+            "templates": SETUP_TEMPLATES,
+        }
+
+    def _request_setup(self, payload: Dict) -> Tuple[bool, str]:
+        """HTTP 线程入口：入队并阻塞等循环线程原子应用（≤8s）。"""
+        done = threading.Event()
+        holder: Dict = {}
+        self._setup_reqs.append((payload, done, holder, time.time()))
+        if not done.wait(timeout=8):
+            return False, "应用超时（编排器忙），请重试"
+        return bool(holder.get("ok")), str(holder.get("detail", "未知结果"))
+
+    async def _drain_setup(self) -> None:
+        while self._setup_reqs:
+            cfg, done, holder, enqueued = self._setup_reqs.popleft()
+            if time.time() - enqueued > 10:
+                # 调用方已拿到超时应答：迟到应用会造成"报失败却生效"，丢弃
+                holder["ok"], holder["detail"] = False, "请求已过期，跳过应用"
+                done.set()
+                continue
+            try:
+                ok, detail = await self._apply_setup(cfg)
+            except Exception as exc:               # 防御：配置崩不带崩主循环
+                ok, detail = False, "配置应用异常：%s" % exc
+            holder["ok"], holder["detail"] = ok, detail
+            done.set()
+
+    async def _apply_setup(self, cfg: Dict) -> Tuple[bool, str]:
+        """页面配置原子应用：提交点之前任何失败，旧编排器原样运行。"""
+        try:
+            format_id = str(cfg.get("format_id") or self.format_id)
+            create_format(format_id)               # 未知场景在此抛错
+            data = cfg.get("data")
+            if isinstance(data, str):
+                data = json.loads(data) if data.strip() else None
+            if data is not None and not isinstance(data, dict):
+                raise ValueError("直播内容必须是 JSON 对象")
+            llm = cfg.get("llm") if isinstance(cfg.get("llm"), dict) else {}
+            if llm.get("enabled") and not (
+                    str(llm.get("base_url", "")).strip()
+                    and str(llm.get("model", "")).strip()):
+                raise ValueError("接真实大模型需填 Base URL 与模型名"
+                                 "（或取消勾选用演示模型）")
+            rtmp = str(cfg.get("rtmp") or "").strip() or None
+            if rtmp and shutil.which("ffmpeg") is None:
+                raise ValueError("本机未找到 ffmpeg，无法开启真推流"
+                                 "（brew install ffmpeg / apt install ffmpeg）")
+
+            real_llm = bool(llm.get("enabled"))
+            platform, avatars, brain = self._construct_brain(
+                format_id, real_llm=real_llm)
+            n_products = n_docs = 0
+            if data:
+                n_products, n_docs = load_room_dict(brain, data)
+            if real_llm:
+                brain.llm_chain = CapabilityChain(
+                    "llm",
+                    [OpenAICompatProvider(
+                        name="live_llm",
+                        base_url=str(llm.get("base_url", "")),
+                        model=str(llm.get("model", "")),
+                        api_key=str(llm.get("api_key") or "") or None),
+                     MockLLM("mock_llm_backup")],
+                    brain.settings, brain.audit, brain.clock, brain.room_id)
+                brain.mid_agent.chain = brain.llm_chain
+            await brain.start()
+        except (ValueError, KeyError, TypeError, OSError,
+                json.JSONDecodeError) as exc:
+            return False, "配置未应用（当前直播未受影响）：%s" % exc
+
+        # ---- 提交点：以下均为轻操作 ----
+        old_format = self.brain.format.format_id
+        self.brain, self.platform, self.avatars = brain, platform, avatars
+        self.hub.brain = brain
+        self.format_id = format_id
+        self.room_data = data
+        self.real_llm = real_llm
+        self._runtime_llm_conf = dict(llm)
+        self._stock_ratio = 0.62 if format_id == "ecommerce" else 1.0
+        self._speech_q.clear()
+        if self.streamer is not None:
+            self.streamer.stop()
+            self.streamer = None
+            self._streamer_restarts = 0
+            self._streamer_failed = False
+        self.rtmp = rtmp
+        if rtmp:
+            from ..streaming.lowfi import LowFiStreamer
+            try:
+                self.streamer = LowFiStreamer(rtmp)
+            except Exception as exc:
+                self.rtmp = None
+                self._persist_setup()
+                return True, "已应用，但推流启动失败已停用：%s" % exc
+        self._persist_setup()
+        detail = ("场景已切换为 %s" % brain.format.display_name
+                  if format_id != old_format else "配置已应用")
+        if n_products or n_docs:
+            detail += "，内容 %d 商品 / %d 知识" % (n_products, n_docs)
+        elif data:
+            detail += "，场景内容已装载"
+        if real_llm:
+            detail += "，真实 LLM 已接入（失败自动回落）"
+        print("页面配置已应用：%s" % detail)
+        return True, detail
+
+    def _persist_setup(self) -> None:
+        """配置落地 config/runtime.json；下次零参数启动自动恢复。"""
+        key = str((self._runtime_llm_conf or {}).get("api_key") or "")
+        if not key:
+            key = self._saved_llm_key            # 留空 = 保持上次
+        self._saved_llm_key = key
+        saved = {
+            "format_id": self.format_id,
+            "data": self.room_data,
+            "rtmp": self.rtmp or "",
+            "llm": {
+                "enabled": self.real_llm,
+                "base_url": str((self._runtime_llm_conf or {}).get("base_url", "")),
+                "model": str((self._runtime_llm_conf or {}).get("model", "")),
+                "api_key": key,
+            },
+        }
+        try:
+            os.makedirs(os.path.dirname(self.runtime_conf_path), exist_ok=True)
+            with open(self.runtime_conf_path, "w", encoding="utf-8") as fh:
+                json.dump(saved, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            print("警告：页面配置保存失败（%s）" % exc)
 
     def _extra_state(self) -> dict:
         return {
@@ -147,20 +361,21 @@ class ConsoleRuntime:
             "rtmp_restarts": self._streamer_restarts,
         }
 
-    def _switch_to_real_llm(self) -> None:
-        llm_conf = self.config.get("llm", {}) if isinstance(
-            self.config.get("llm"), dict) else {}
+    def _switch_to_real_llm(self, llm_conf: Dict = None) -> None:
+        llm_conf = llm_conf or (self.config.get("llm", {}) if isinstance(
+            self.config.get("llm"), dict) else {})
         primary = OpenAICompatProvider(
             name="live_llm",
             base_url=llm_conf.get("base_url", ""),
-            model=llm_conf.get("model", ""))
+            model=llm_conf.get("model", ""),
+            api_key=llm_conf.get("api_key") or None)
         backup = MockLLM("mock_llm_backup")
         self.brain.llm_chain = CapabilityChain(
             "llm", [primary, backup], self.brain.settings, self.brain.audit,
             self.brain.clock, self.brain.room_id)
         self.brain.mid_agent.chain = self.brain.llm_chain
         print("已接入真实 LLM：%s（失败自动熔断回落 Mock）"
-              % (primary.model or "未配置 LIVEBRAIN_LLM_MODEL，调用时将报错切换"))
+              % (primary.model or "未配置模型名，调用时将报错切换"))
 
     def _record_event(self, event: LiveEvent) -> None:
         if not (self.recording and self._record_fh and self._t0 is not None):
@@ -244,9 +459,15 @@ class ConsoleRuntime:
             self.brain.room_id, time.time(), self._online, self._stock_ratio))
         if self.rtmp:
             from ..streaming.lowfi import LowFiStreamer
-            self.streamer = LowFiStreamer(self.rtmp)
-            print("低配真推流已启动：%s" % self.rtmp)
+            try:
+                self.streamer = LowFiStreamer(self.rtmp)
+                print("低配真推流已启动：%s" % self.rtmp)
+            except Exception as exc:
+                # 配置恢复/环境变化导致 ffmpeg 不可用：降级不停服
+                print("警告：推流不可用已停用（%s）" % exc)
+                self.rtmp = None
         while self._running:
+            await self._drain_setup()
             await self._drain_commands()
             await self._feed()
             await self.brain._tick()
@@ -357,10 +578,37 @@ def main() -> None:
     parser.add_argument("--creative", action="store_true",
                         help="场景内容由 AI 原创（段子/话题/对词），用户 --data 内容优先，失败回落内置")
     args = parser.parse_args()
+    # 零参数快速启动：无显式 CLI 配置时，自动恢复上次页面配置
+    saved: Dict = {}
+    explicit = bool(args.data or args.real_llm or args.config) \
+        or args.format_id != "ecommerce"
+    if not explicit and os.path.exists(RUNTIME_CONF):
+        try:
+            with open(RUNTIME_CONF, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                saved = loaded
+                print("已恢复上次页面配置（config/runtime.json）：场景 %s%s"
+                      % (saved.get("format_id", "ecommerce"),
+                         " ｜ 真实 LLM" if (saved.get("llm") or {}).get("enabled")
+                         else ""))
+        except (OSError, ValueError) as exc:
+            print("警告：页面配置恢复失败，使用默认配置（%s）" % exc)
+    format_id = saved.get("format_id") or args.format_id
+    try:
+        create_format(str(format_id))
+    except ValueError:
+        format_id = "ecommerce"
+    llm_conf = saved.get("llm") if isinstance(saved.get("llm"), dict) \
+        and saved["llm"].get("enabled") else None
     ConsoleRuntime(room_id=args.room, port=args.port, data_path=args.data,
-                   real_llm=args.real_llm, format_id=args.format_id,
+                   real_llm=args.real_llm, format_id=str(format_id),
                    creative=args.creative, config_path=args.config,
-                   rtmp=args.rtmp, auto_open=not args.no_open).run_forever()
+                   rtmp=saved.get("rtmp") or args.rtmp,
+                   auto_open=not args.no_open,
+                   data_dict=saved.get("data")
+                   if isinstance(saved.get("data"), dict) else None,
+                   llm_conf=llm_conf).run_forever()
 
 
 if __name__ == "__main__":

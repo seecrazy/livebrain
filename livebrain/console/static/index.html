@@ -17,6 +17,7 @@
     </div>
     <div class="chips" id="status-chips"></div>
     <div class="chips chips-metrics" id="metric-chips"></div>
+    <button class="btn sm" id="btn-setup" onclick="openSetup()">设置</button>
     <div class="audit" id="audit-badge">审计链 —</div>
   </header>
 
@@ -111,6 +112,41 @@
     合规内建：AI 标识门禁 · 形象授权门禁 · 报备前置 · 全量操作审计哈希链 ·
     仅监听 127.0.0.1
   </footer>
+
+  <div class="drawer-mask" id="drawer-mask" hidden onclick="closeSetup()"></div>
+  <aside class="drawer" id="setup-drawer" hidden aria-label="开播设置">
+    <div class="drawer-head">
+      <h3>开播设置</h3>
+      <button class="drawer-close" onclick="closeSetup()" aria-label="关闭">✕</button>
+    </div>
+    <div class="field">
+      <label for="su-format">直播场景</label>
+      <select id="su-format"></select>
+      <div class="hint" id="su-format-desc"></div>
+    </div>
+    <div class="field">
+      <label for="su-data">直播内容（JSON · 选填，不填用内置演示 / AI 原创）</label>
+      <textarea id="su-data" rows="10" spellcheck="false"></textarea>
+      <div class="hint err" id="su-data-err" hidden></div>
+      <div class="hint">模板随场景切换；唱歌场景的 whitelist 是唯一必填项（版权曲库 AI 不能代授权）</div>
+    </div>
+    <div class="field">
+      <label class="check">
+        <input type="checkbox" id="su-llm-on">
+        接真实大模型（OpenAI 兼容，失败自动回落演示）
+      </label>
+      <input id="su-llm-url" placeholder="Base URL，如 https://ark.cn-beijing.volces.com/api/v3">
+      <input id="su-llm-model" placeholder="模型名，如 doubao-seed-1-6">
+      <input id="su-llm-key" type="password" placeholder="API Key（仅保存在本机）">
+    </div>
+    <div class="field">
+      <label for="su-rtmp">真推流地址（选填，需本机 ffmpeg）</label>
+      <input id="su-rtmp" placeholder="rtmp://… 或本地 .flv 文件路径">
+    </div>
+    <button class="btn primary big" id="su-apply" onclick="applySetup()">应用并重启编排</button>
+    <div class="hint err" id="su-err" hidden></div>
+    <div class="hint">应用失败不影响正在运行的直播；配置保存在本机 config/runtime.json，下次启动自动恢复</div>
+  </aside>
 
   <script src="/app.js"></script>
 </body>

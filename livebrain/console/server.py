@@ -2,6 +2,8 @@
 
 - GET  /            控制台单页
 - GET  /api/state   编排器状态快照（JSON，前端 800ms 轮询）
+- GET  /api/setup   页面配置：当前值（api_key 脱敏）+ 场景清单 + 模板
+- POST /api/setup   页面配置原子应用（失败不动正在运行的编排器）
 - POST /api/control 运营指令 {action, params}，转发进编排器事件总线
                     takeover / rehandoff / resume / persona_switch /
                     switch_product / human_ops
@@ -110,11 +112,21 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(self.hub.snapshot())
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 500)
+        elif path == "/api/setup":                  # 页面配置（当前值脱敏）
+            view = getattr(self.hub, "setup_view", None)
+            if not callable(view):
+                self._send_json({"error": "setup_unavailable"}, 501)
+            else:
+                try:
+                    self._send_json(view())
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, 500)
         else:
             self._send_json({"error": "not_found"}, 404)
 
     def do_POST(self):                  # noqa: N802
-        if self.path.split("?", 1)[0] != "/api/control":
+        path = self.path.split("?", 1)[0]
+        if path not in ("/api/control", "/api/setup"):
             self._send_json({"error": "not_found"}, 404)
             return
         if not self._authorized():
@@ -125,6 +137,14 @@ class _Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             self._send_json({"error": "bad_request"}, 400)
+            return
+        if path == "/api/setup":                    # 页面配置（原子应用）
+            if not callable(getattr(self.hub, "request_setup", None)):
+                self._send_json({"error": "setup_unavailable"}, 501)
+                return
+            ok, detail = self.hub.request_setup(payload)
+            self._send_json({"ok": ok, "detail": detail},
+                            200 if ok else 400)
             return
         ok, detail = self.hub.submit(payload.get("action", ""),
                                      payload.get("params", {}))

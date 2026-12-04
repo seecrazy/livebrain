@@ -2,7 +2,7 @@
 
 **仿真人直播经营智能体**——人机协同：AI 负责讲解、互动、节奏与合规兜底，人工负责异常接管与策略审核。
 
-> 当前状态：**M1 + V4.2/V4.3/V4.4 已交付，M2 代码完成** ｜ 160 测试用例（Windows 实测：159 通过 + 1 个 ffmpeg 冒烟条件跳过） ｜ 零运行时依赖（Python 3.9+，纯标准库）
+> 当前状态：**M1 + V4.2/V4.3/V4.4 已交付，M2 代码完成** ｜ 162 测试用例（Windows 实测：161 通过 + 1 个 ffmpeg 冒烟条件跳过） ｜ 零运行时依赖（Python 3.9+，纯标准库）
 > 读者路径：**运营** → [直播场景](#直播场景v44直播不一定是卖货) / [如何在直播中使用](#如何在直播中使用运营视角) ｜ **开发者** → [30 秒感受](#30-秒感受) / [目录结构](#目录结构)
 
 ## 30 秒感受
@@ -37,41 +37,22 @@ python3 -m livebrain.console --format crosstalk     # 多人相声：对词轮�
 
 ## 如何在直播中使用（运营视角）
 
-### ① 直播前 · 10 分钟准备
-
-**第一步：准备直播间数据**（全部**选填**——不填时 AI 自动创作内容，AI 不可用回落内置；示例见 `config/room.example.json`）
-
-| 场景 | 选填内容（不填=AI 原创） | JSON 块 |
-|---|---|---|
-| 电商带货（默认） | 商品库 + 知识库（价格单位=元；不填用内置演示商品） | `"products"` + `"knowledge"` |
-| 唱歌演艺 | **授权曲库白名单**（⚠唯一必选项：版权是法律约束，AI 不能替你授权；不填用内置曲库） | `"music": {"whitelist": [...]}` |
-| 单口相声·脱口秀 | 你的段子（setup + 包袱；不填由 AI 现挂原创） | `"standup": {"jokes": [...]}` |
-| 多人相声 | 对词本（A=逗哏 / B=捧哏；不填由 AI 按角色轮转续写） | `"crosstalk": {"script": [...]}` |
-| 聊天陪伴 | 话题库（不填由 AI 抛话题） | `"chat": {"topics": [...]}` |
-
-内容优先级：**用户内容（--data）> AI 原创（`--creative`，接 `--real-llm` 时自动开启）> 内置种子库**；AI 创作同样过三道过滤（违禁词/极限词/敏感话题），失败自动回落，直播不冷场。场景内容块按 `--format` 生效（同一份文件可同时存多场景内容）。
-
-**第二步：启动值守控制台**
+### ① 直播前 · 一条命令，其余在页面上
 
 ```bash
-cp config/room.example.json my_room.json    # 改成你的内容
-
-python3 -m livebrain.console --data my_room.json                        # 电商带货
-python3 -m livebrain.console --data my_room.json --format music         # 唱歌演艺
-python3 -m livebrain.console --format standup --real-llm                # AI 现挂段子（隐含 --creative）
-python3 -m livebrain.console --format crosstalk --creative             # 用 Mock 模型演示 AI 对词链路
+python3 -m livebrain.console
 ```
 
-接真实大模型（火山方舟/DeepSeek/vLLM 任意 OpenAI 兼容端点）需环境变量：
-`ARK_API_KEY`、`LIVEBRAIN_LLM_BASE_URL`、`LIVEBRAIN_LLM_MODEL`；失败自动熔断回落，直播不中断。
+浏览器自动打开**带 token 的入口 URL**（API 鉴权防本机误操作；`--no-open` 关闭自动打开；或 `mac/run.sh` 打开 Mac 原生应用，⌘T 接管热键）。点顶栏**「设置」**，在滑出的配置抽屉里完成全部开播配置：
 
-启动后浏览器会自动打开**带 token 的入口 URL**（如 `http://127.0.0.1:8765/?token=xxxx`，API 鉴权防本机误操作；`--no-open` 关闭自动打开；或 `mac/run.sh` 自动带 token 打开 Mac 原生应用，⌘T 接管热键）。
-开播自检自动执行：平台报备、形象授权、AI 标识门禁——任一不过直接拒绝开播。
-进阶：`--config config.example.json` 加载完整配置；`--rtmp rtmp://…`（或本地 `.flv` 文件）
-启动**低配真推流**（ffmpeg 合成画面+字幕+TTS 音频，无需 GPU/平台资质即可验证真实推流链路；
-需 `brew install ffmpeg`，缺 drawtext 滤镜时自动降级纯画面）。直播中随时点**录制本场**，
-录文件落在 `recordings/`（时间戳命名，控制台可一键复制路径），导出的 JSONL 可直接交给
-`tools/replay.py check` 做四不变量复盘。
+- **直播场景**：电商带货 / 聊天陪伴 / 唱歌演艺 / 单口相声·脱口秀 / 多人相声（下拉切换，模板跟着换）
+- **直播内容**（选填 JSON 编辑器，语法错误就地红字）：商品库+知识库（电商）/ 授权曲库白名单（唱歌，⚠唯一必选项——版权是法律约束，AI 不能替你授权）/ 段子 / 对词本 / 话题库。不填 = AI 原创（接真实大模型时自动开启），AI 不可用回落内置
+- **真实大模型**：勾选后填 Base URL / 模型名 / API Key（火山方舟/DeepSeek/vLLM 任意 OpenAI 兼容端点；密钥只存本机，页面永不回显；失败自动熔断回落，直播不中断）
+- **真推流**（选填，需本机 ffmpeg）：RTMP 地址或本地 `.flv` 文件
+
+点**「应用并重启编排」**即刻热生效（校验失败不动正在跑的直播），配置存本机 `config/runtime.json`，下次启动自动恢复。开播自检自动执行：平台报备、形象授权、AI 标识门禁——任一不过直接拒绝开播。
+
+**命令行仍然可用**（脚本化/进阶）：`--format music`、`--data my_room.json`（示例 `config/room.example.json`）、`--real-llm`（也可用环境变量 `ARK_API_KEY` / `LIVEBRAIN_LLM_BASE_URL` / `LIVEBRAIN_LLM_MODEL`）、`--config config.example.json`、`--rtmp rtmp://…`；显式参数优先于页面保存的配置。直播中随时点**录制本场**，录文件落在 `recordings/`（时间戳命名，控制台可一键复制路径），导出的 JSONL 可直接交给 `tools/replay.py check` 做四不变量复盘。
 
 ### ② 直播中 · 值守（详见 [docs/USAGE.md](docs/USAGE.md)）
 

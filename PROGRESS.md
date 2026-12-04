@@ -81,7 +81,7 @@
 
 | 指标 | 当前值 | 趋势 |
 |---|---|---|
-| 测试用例 | **160 全绿**（Windows 实测：159 通过 + 1 ffmpeg 冒烟条件跳过） | … → 批3 160 → Windows 平台批修复 2 处失败 |
+| 测试用例 | **162 全绿**（Windows 实测：161 通过 + 1 ffmpeg 冒烟条件跳过） | … → Windows 平台批 160 → 页面配置批 +2 |
 | 测试覆盖场景 | 注入/填槽/规则/原子/过滤/审计链/管线打断/降级/场控/人设/聚合/接管/回放/红队集/Provider/filler/端到端/混播/形象资产/控制台 HTTP | — |
 | 外部依赖（运行时） | **0**（纯标准库；edge-tts 可选） | 保持 |
 | Python 兼容 | 3.9+ ｜ Mac 壳需 swiftc（Xcode CLT） | — |
@@ -129,3 +129,4 @@ python3 demo/run_demo.py             # 全场景演示
 | 2026-12-04 | （本批·评审整改） | 毒舌评审（首轮 3.75 分不放行）4×P1+高价值 P2 修复：快捷键判修饰键（Ctrl+T 不再误弹接管 confirm，⌥⌘A 文案语境修正为 Mac 壳菜单）；告警面板人话化（humanizeAlert 映射：违禁词判罚/承诺超时/人工接管，判罚超时红边分级）；承诺队列补正文（快照增 params+remain_s，渲染"待核销 18s 内 上链接/发 ¥10 券"）；顶栏 chips 与人设按钮 escapeHtml；轨道 pill 整体中性化（正常时安静异常跳出）；metric chips 补 memo；流式列表加 role=log aria-live；toast ACTION_LABEL 人话化；⛔/⚠→✕/△ 符号统一；弹幕 legend 橙→黄；kv 非数值态 muted；btn.sm 触屏高度 |
 | 2026-12-04 | （本批·QA 整改） | 对抗 QA（无 P0/P1）7×P2 收口 6 项：lowfi 路径守卫重建（_filter_safe 拦中段冒号/双冒号 + _safe_subtitle_dir 三级回落，带空格 subtitle_path 警告回落，textfile 引号包裹双保险）；syncStream 入口按 key 去重防幽灵行；postControl 错误体 detail/error/未知错误 三级兜底；README 测试数精确化（160 用例=159 过+1 条件跳过）；e2e 补 drops<=4 上界护栏。已知遗留：切品按钮硬编码 SKU（需产品列表快照）、数字人 orb 退役（M3 真视频源） |
 | 2026-12-04 | （本批·复审收尾） | 毒舌复审放行：**4.125/5.0**（视觉层级 4.5/交互完整 4.0/产品聚焦 4.0/细节质感 4.0，P0/P1 清零、反面教材症状清空）；复审 P2 尾巴 3 项收口（无冒号告警码 ALERT_TEXT 映射、app.js 两处动态 ⚠/⛔ 符号改 △/✕、pending 承诺 remain≤10s 倒计时标红），orb 退役豁免（M3） |
+| 2026-12-04 | （本批·页面配置 V4.5） | **零参数启动 + 全页面配置**（用户需求：整个项目快速启动，配置尽量都在页面上操作）：`python -m livebrain.console` → 浏览器「设置」抽屉完成场景切换（5 场景+说明+模板联动）/ 直播内容 JSON 编辑（就地红字）/ 真实 LLM（api_key 密文、GET 脱敏 has_key、留空保持上次）/ RTMP；`POST /api/setup` 事件循环内**原子热重建**（提交点前校验失败不动运行中直播，成功 toast+徽章自动切换）；配置持久化 `config/runtime.json`（gitignore）零参数重启自动恢复；roomdata 拆出 `load_room_dict` 对象接口同套校验。⚠隔离评审子代理因模型配额耗尽未运行，主会话对抗自审替代（已标注）：修复 autoload 下 ffmpeg 缺失启动崩（P1 降级不停服）、配置请求迟到应用（10s 过期丢弃）、LLM 缺端点校验、持久化损坏类型防御；主操作按钮红→蓝语义修正。测试 160→162（+setup 端到端 +密钥脱敏/保持）；README 使用路径重写为页面上配置主路径；ABoost 4.25 分结项 |
