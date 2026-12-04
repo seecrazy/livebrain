@@ -6,3 +6,4 @@ demo/audit_demo.jsonl
 .venv/
 .DS_Store
 recordings/
+.zcode/

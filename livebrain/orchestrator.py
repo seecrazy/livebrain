@@ -727,7 +727,9 @@ class LiveBrain:
             "danmu_feed": list(reversed(self.danmu_feed[-25:])),
             "promises": [{
                 "id": p.promise_id, "action": p.ops.action,
+                "params": p.ops.params,
                 "status": p.status, "failures": p.failures,
+                "remain_s": max(0, round(p.deadline_ts - self.clock.now())),
             } for p in self.promises.promises[-10:]],
             "judgments": [{"reason": j.payload.get("reason"),
                            "level": j.payload.get("level")}

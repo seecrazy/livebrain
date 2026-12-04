@@ -15,13 +15,60 @@ import subprocess
 import tempfile
 from typing import List, Optional
 
+_WINDIR = os.environ.get("WINDIR", "C:/Windows").replace("\\", "/")
 FONT_CANDIDATES = [
     "/System/Library/Fonts/PingFang.ttc",            # macOS（旧版）
     "/System/Library/Fonts/Supplemental/Songti.ttc", # macOS（无空格中文字体）
     "/System/Library/Fonts/Supplemental/Kailasa.ttc",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",  # Linux CI
+    _WINDIR + "/Fonts/msyh.ttc",                     # Windows 微软雅黑（中文）
+    _WINDIR + "/Fonts/simhei.ttf",                   # Windows 黑体（中文）
+    _WINDIR + "/Fonts/simfang.ttf",                  # Windows 仿宋（兜底）
 ]
 AI_LABEL = "AI虚拟主播"
+
+
+def _filter_safe(path: str) -> bool:
+    """路径能否安全裸拼进 ffmpeg filter 串。
+
+    排除空格/引号/撇号；冒号只允许出现在盘符位置（``C:/``）——
+    中段冒号会截断 filter 选项且无法转义。
+    """
+    if not path or any(c in path for c in " '\""):
+        return False
+    return path.count(":") == 0 or (len(path) > 1 and path[1] == ":"
+                                    and path.count(":") == 1)
+
+
+def _fontfile_arg(path: str) -> str:
+    """路径转成可裸拼进 ffmpeg filter 串的形式。
+
+    反斜杠统一正斜杠；Windows 盘符冒号（如 C:/）会截断 filter 选项，
+    需转义成 ``C\\:``。调用方仍需保证路径不含空格/引号（_filter_safe）。
+    """
+    p = path.replace("\\", "/")
+    if len(p) > 1 and p[1] == ":":
+        p = p[0] + "\\:" + p[2:]
+    return p
+
+
+def _safe_subtitle_dir() -> str:
+    """找一个路径无空格/引号的字幕工作目录。
+
+    首选系统临时目录（Windows 用户名含空格时 %TEMP% 命中），依次
+    回落 Windows Temp、当前目录——drawtext 的 textfile 无法安全转义
+    空格路径。
+    """
+    candidates = [None, os.path.join(_WINDIR, "Temp"), os.path.abspath(".")]
+    for base in candidates:
+        try:
+            d = tempfile.mkdtemp(prefix="livebrain-stream-", dir=base)
+            if _filter_safe(d.replace("\\", "/")):
+                return d
+            shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            continue
+    return tempfile.mkdtemp(prefix="livebrain-stream-")   # 尽力而为
 
 
 class LowFiStreamer:
@@ -37,13 +84,17 @@ class LowFiStreamer:
         self.size = size
         self.fps = fps
         self.duration_s = duration_s          # 限时输出（测试/预录用；直播为 None）
-        # drawtext 的 fontfile 裸拼进 filter 串：跳过含空格等特殊字符的路径
+        # drawtext 的 fontfile 裸拼进 filter 串：跳过无法安全转义的路径
+        # （空格/引号/中段冒号，见 _filter_safe；盘符冒号可转义）
         self.font = next(
             (f for f in [font_path] + FONT_CANDIDATES
-             if f and os.path.exists(f)
-             and not any(c in f for c in " ':\"")), None)
+             if f and os.path.exists(f) and _filter_safe(f)), None)
+        if subtitle_path and not _filter_safe(subtitle_path):
+            print("警告：subtitle_path 含空格/引号/中段冒号，drawtext 无法"
+                  "安全使用，已回落安全目录：%s" % subtitle_path)
+            subtitle_path = None
         self.subtitle_path = subtitle_path or os.path.join(
-            tempfile.mkdtemp(prefix="livebrain-stream-"), "subtitle.txt")
+            _safe_subtitle_dir(), "subtitle.txt")
         os.makedirs(os.path.dirname(self.subtitle_path), exist_ok=True)
         with open(self.subtitle_path, "w", encoding="utf-8") as fh:
             fh.write("直播马上开始…")
@@ -78,14 +129,15 @@ class LowFiStreamer:
     def _drawtext_filters(self) -> List[str]:
         filters = []
         if self.font and self.text_overlay:
+            font_arg = _fontfile_arg(self.font)
             filters.append(
                 "drawtext=fontfile=%s:text='%s':fontcolor=white@0.9:"
                 "fontsize=22:x=(w-text_w)/2:y=28"
-                % (self.font, AI_LABEL))
+                % (font_arg, AI_LABEL))
             filters.append(
-                "drawtext=fontfile=%s:textfile=%s:reload=1:fontcolor=white:"
+                "drawtext=fontfile=%s:textfile='%s':reload=1:fontcolor=white:"
                 "fontsize=34:x=(w-text_w)/2:y=h-140:box=1:boxcolor=black@0.55:"
-                "boxborderw=14" % (self.font, self.subtitle_path))
+                "boxborderw=14" % (font_arg, _fontfile_arg(self.subtitle_path)))
         return filters
 
     def build_command(self) -> List[str]:

@@ -19,6 +19,8 @@ import asyncio
 import os
 import random
 import secrets
+import sys
+import tempfile
 import threading
 import time
 
@@ -304,8 +306,10 @@ class ConsoleRuntime:
         threading.Thread(target=_run, daemon=True,
                          name="livebrain-console-http").start()
         # token 文件 + 带 token 的入口 URL（Mac 壳/浏览器均可取用）
-        token_file = "/tmp/livebrain-console-%d.token" % \
-            server.server_address[1]
+        # macOS 固定 /tmp（mac/run.sh 按此读取）；其余平台走系统临时目录
+        token_dir = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
+        token_file = os.path.join(
+            token_dir, "livebrain-console-%d.token" % server.server_address[1])
         try:
             with open(token_file, "w", encoding="utf-8") as fh:
                 fh.write(self.token)

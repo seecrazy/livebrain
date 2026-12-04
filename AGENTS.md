@@ -1,0 +1,29 @@
+# AGENTS.md — LiveBrain 项目规范
+
+面向在本仓库工作的 AI 代理与新接手者。读完再动手。
+
+## 项目一句话
+
+仿真人直播经营智能体：AI 负责讲解/互动/节奏/合规兜底，人工负责异常接管与策略审核。
+**零运行时依赖**（Python 3.9+ 纯标准库；edge-tts/ffmpeg 均可选，缺失自动降级）。
+
+## 硬约束
+
+- **纯标准库**：不引入任何第三方运行时依赖；测试与控制台前端同样零构建链（原生 JS/HTML/CSS）。
+- **验证命令**：`python -m pytest -q`（全绿才能提交；ffmpeg FLV 冒烟在本机无 ffmpeg 时自动跳过，属正常）。
+- **本机无 node**：JS 语法校验用 vm 方式（或浏览器控制台），不要跑 `node`/`npm`。
+- **跨平台**：路径处理三平台（macOS/Linux/Windows）都要过——字体查找、临时文件（macOS 壳约定 `/tmp`，其余平台用 `tempfile.gettempdir()`）、ffmpeg filter 里的盘符冒号转义，见 `livebrain/streaming/lowfi.py`。
+- **测试时序敏感**：编排器 Clock 的 `now()` 是真实墙钟，`scale=0` 下聚合窗口是否超时取决于机器速度。写断言时**不要 pin 依赖完成顺序的精确值**，pin 语义不变量（存在性/包含性/计数上下界），并注明原因。
+
+## 控制台前端（livebrain/console/static/）
+
+- 800ms 轮询渲染：**值守大屏的第一美德是安静稳定**。列表用 `syncStream()` 增量同步（key=ts+text），其余区块用 `memo()` 签名跳过无变化重渲；**任何动画只挂在新增节点上**（`.item.fresh`），严禁全量 `innerHTML` 重写带动画的容器。
+- 视觉纪律（Linear 式克制）：中性画布 + 单一强调色；语义色只留给需要人眼立即捕捉的状态（接管橙脉冲/告警红/审计绿）；身份元数据徽章一律中性，不加彩虹。
+- 修改后必须实开浏览器目检：http://127.0.0.1:8765（token 见 `%TEMP%\livebrain-console-<port>.token`，macOS 为 `/tmp/...`），看首屏/接管态/窄屏 720px 三态 + Console 零报错。
+
+## 文档同步（随提交走，不攒批）
+
+- `PROGRESS.md`：唯一进度事实源——每批改动追加变更日志行、更新质量指标。
+- `DESIGN.md`：架构/模块/关键决策变更时同步升版。
+- `README.md`：面向新人；测试数、启动命令、目录结构保持与实际一致。
+- commit 只在本地，不 push（用户明确要求才 push）。

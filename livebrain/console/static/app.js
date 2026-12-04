@@ -13,16 +13,32 @@ async function fetchState() {
   return res.json();
 }
 
+/* 控制指令的人话名（toast 用），未登记的按原样显示 */
+const ACTION_LABEL = {
+  takeover: "接管真人",
+  rehandoff: "交回 AI",
+  persona_switch: "切换人设",
+  switch_product: "切换商品",
+  human_ops: "人工动作",
+  record_toggle: "录制控制",
+  demo_schedule: "应用演示排班",
+  resume: "确认恢复",
+};
+
 async function postControl(action, params = {}) {
   try {
     const res = await fetch("/api/control", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-LiveBrain-Token": TOKEN,
+      },
       body: JSON.stringify({ action, params }),
-      headers: { "X-LiveBrain-Token": TOKEN },
     });
     const data = await res.json();
-    showToast(data.ok ? "指令已下发：" + action : "指令被拒绝：" + data.detail,
+    const label = ACTION_LABEL[action] || action;
+    showToast(data.ok ? "已执行：" + label
+              : "指令被拒绝：" + (data.detail || data.error || "未知错误"),
               !!data.ok);
   } catch (err) {
     console.error("control error:", err);
@@ -70,25 +86,71 @@ function chip(text, cls) {
   return `<span class="chip ${cls || ""}">${text}</span>`;
 }
 
+/* 渲染去抖：同一区块载荷没变就跳过重渲，避免 800ms 轮询引发的
+   整屏闪烁与动画重放（值守大屏的第一美德是"安静稳定"）。 */
+const _memoSig = {};
+function memo(name, data, renderFn) {
+  const sig = JSON.stringify(data);
+  if (_memoSig[name] === sig) return;
+  _memoSig[name] = sig;
+  renderFn();
+}
+
+/* 流式列表增量同步：新条目从顶部滑入，旧条目原样保留
+   （不整块重写 innerHTML，滚动位置与已完成动画都不受打扰）。 */
+function syncStream(box, items, buildNode, emptyText) {
+  const existing = box._keys || [];          // 当前 DOM 里的 key（新的在前）
+  const seen = new Set();                    // 入口去重：重复 key 只留最新一条
+  items = items.filter((i) => !seen.has(i.key) && seen.add(i.key));
+  const incoming = items.map((i) => i.key);
+  if (existing.length && existing.join() === incoming.join()) return;
+  const has = new Set(existing);
+  const fresh = items.filter((i) => !has.has(i.key));
+  for (const node of [...box.children]) {
+    if (node.dataset.k && !incoming.includes(node.dataset.k)) node.remove();
+  }
+  if (items.length && !existing.length) {
+    const e = box.querySelector(".empty");
+    if (e) e.remove();
+  }
+  for (let i = fresh.length - 1; i >= 0; i--) {   // 逆序插入，最新在顶
+    box.insertBefore(buildNode(fresh[i]), box.firstChild);
+  }
+  if (!items.length && existing.length) {
+    box.innerHTML = `<div class="empty">${emptyText}</div>`;
+  }
+  box._keys = incoming;
+}
+
 function renderTopbar(s) {
-  $("status-chips").innerHTML = [
-    chip(`<b>${s.format_name || s.format || "电商带货"}</b>`, ""),
-    chip(`阶段 <b>${s.stage_name || s.stage}</b>`, "stage"),
-    chip(`人设 <b>${s.persona_name}</b>`, "persona"),
-    chip(s.mode === "human" ? "<b>真人在场</b>" : "<b>AI 主播</b>",
-         s.mode === "human" ? "mode-human" : "mode-ai"),
-    chip(`在线 <b>${s.online}</b>`, "online"),
-    chip(`品 <b>${s.current_sku}</b>`, ""),
-    chip(`LLM <b>${s.providers.llm}</b>`, ""),
-  ].join("");
+  memo("status-chips", {
+    format: s.format_name || s.format, stage: s.stage_name || s.stage,
+    persona: s.persona_name, mode: s.mode, sku: s.current_sku,
+    llm: s.providers.llm,
+  }, () => {
+    $("status-chips").innerHTML = [
+      chip(`<b>${escapeHtml(s.format_name || s.format || "电商带货")}</b>`, ""),
+      chip(`阶段 <b>${escapeHtml(s.stage_name || s.stage)}</b>`, "stage"),
+      chip(`人设 <b>${escapeHtml(s.persona_name)}</b>`, "persona"),
+      chip(s.mode === "human" ? "<b>真人在场</b>" : "<b>AI 主播</b>",
+           s.mode === "human" ? "mode-human" : "mode-ai"),
+      chip(`品 <b>${escapeHtml(s.current_sku)}</b>`, ""),
+      chip(`LLM <b>${escapeHtml(s.providers.llm)}</b>`, ""),
+    ].join("");
+  });
   const m = $("metric-chips");
   if (m) {
-    m.innerHTML = [
-      chip(`弹幕/分 <b>${s.stats.danmu_last_min ?? "-"}</b>`, ""),
-      chip(`回复/分 <b>${s.stats.replies_last_min ?? "-"}</b>`, ""),
-      s.rtmp ? chip(`推流 <b>${s.rtmp_status === "alive" ? "✓" : "✗"}</b>`,
-                    s.rtmp_status === "alive" ? "mode-ai" : "mode-human") : "",
-    ].join("");
+    memo("metric-chips", [s.online, s.stats.danmu_last_min,
+                          s.stats.replies_last_min, s.rtmp, s.rtmp_status],
+         () => {
+      m.innerHTML = [
+        chip(`在线 <b>${s.online}</b>`, "online"),
+        chip(`弹幕/分 <b>${s.stats.danmu_last_min ?? "-"}</b>`, ""),
+        chip(`回复/分 <b>${s.stats.replies_last_min ?? "-"}</b>`, ""),
+        s.rtmp ? chip(`推流 <b>${s.rtmp_status === "alive" ? "✓" : "✗"}</b>`,
+                      s.rtmp_status === "alive" ? "mode-ai" : "rtmp-dead") : "",
+      ].join("");
+    });
   }
   const recPath = $("record-path");
   const copyBtn = $("btn-copy-rec");
@@ -120,16 +182,21 @@ function renderStage(s) {
   $("ai-badge").classList.toggle("off", badgeOff);
   const speaking = s.speech.length > 0 && !s.speech[0].interrupted;
   $("avatar-orb").classList.toggle("speaking", speaking && !human);
+  const sub = $("stage-sub");
+  if (sub) {
+    sub.textContent = human ? "真人画面 · AI 静默值守中"
+      : (s.speech[0] ? s.speech[0].text : "");
+  }
   $("stage-meta").textContent =
     `画面源 ${s.visual_source} · 标识策略 ${s.compliance.policy || "-"}` +
-    (s.compliance.armed ? "" : " · ⚠标识未武装");
+    (s.compliance.armed ? "" : " · △标识未武装");
 }
 
 function renderOps(s) {
   $("btn-takeover").disabled = s.mode === "human";
   $("btn-rehandoff").disabled = s.mode !== "human";
   $("persona-buttons").innerHTML = (s.personas || [])
-    .map((p) => `<button class="btn sm" onclick="postControl('persona_switch',{persona_id:'${p.id}'})">${p.name}</button>`)
+    .map((p) => `<button class="btn sm" onclick="postControl('persona_switch',{persona_id:'${escapeHtml(p.id)}'})">${escapeHtml(p.name)}</button>`)
     .join(" ");
   const rec = s.recording || {};
   const btn = $("btn-record");
@@ -154,59 +221,96 @@ function renderFormatView(s) {
 }
 
 function renderSpeech(s) {
-  const box = $("speech");
-  if (!s.speech.length) { box.innerHTML = '<div class="empty">等待开播…</div>'; }
-  else {
-    box.innerHTML = s.speech.map((u) => {
-      const [cls, name] = TRACK_TAG[u.track] || ["noise", u.track];
-      const hhmmss = u.ts ? new Date(u.ts * 1000).toTimeString().slice(0, 8) : "";
-      return `<div class="item">
-        <div class="meta">
-          <span class="tag ${cls}">${name}</span>
-          <span class="origin num">${hhmmss}</span>
-          <span class="tag noise">${u.source}</span>
-          <span class="tag noise">${u.emotion}</span>
-          ${u.interrupted ? '<span class="tag interrupted">⚡被打断</span>' : ""}
-        </div>
-        <div>${escapeHtml(u.text)}</div>
-        ${u.origin ? `<div class="origin">↳ ${escapeHtml(u.origin)}</div>` : ""}
-      </div>`;
-    }).join("");
-  }
+  syncStream($("speech"), s.speech.map((u) => ({ ...u, key: u.ts + "|" + u.text })), (u) => {
+    const [cls, name] = TRACK_TAG[u.track] || ["noise", u.track];
+    const hhmmss = u.ts ? new Date(u.ts * 1000).toTimeString().slice(0, 8) : "";
+    const div = document.createElement("div");
+    div.className = "item fresh";
+    div.dataset.k = u.key;
+    div.innerHTML = `
+      <div class="meta">
+        <span class="tag ${cls}">${name}</span>
+        <span class="origin num">${hhmmss}</span>
+        <span class="origin mono">${escapeHtml(u.source)}</span>
+        <span class="origin mono">${escapeHtml(u.emotion)}</span>
+        ${u.interrupted ? '<span class="tag interrupted">被打断</span>' : ""}
+      </div>
+      <div>${escapeHtml(u.text)}</div>
+      ${u.origin ? `<div class="origin">↳ ${escapeHtml(u.origin)}</div>` : ""}`;
+    return div;
+  }, "等待开播…");
   $("speech-stats").textContent =
     `共 ${s.stats.utterances} 条 · 打断 ${s.stats.interrupted} 次`;
 }
 
 function renderDanmu(s) {
-  const box = $("danmu");
-  if (!s.danmu_feed.length) { box.innerHTML = '<div class="empty">等待弹幕…</div>'; return; }
-  box.innerHTML = s.danmu_feed.map((d) => {
+  syncStream($("danmu"), s.danmu_feed.map((d) => ({ ...d, key: d.ts + "|" + d.text + "|" + d.user })), (d) => {
     const [cls, name] = INTENT_TAG[d.intent] || ["noise", d.intent];
-    return `<div class="item ${d.quarantined ? "quarantined" : ""}">
+    const div = document.createElement("div");
+    div.className = "item fresh" + (d.quarantined ? " quarantined" : "");
+    div.dataset.k = d.key;
+    div.innerHTML = `
       <div class="meta">
         <span class="tag ${cls}">${d.quarantined ? "已隔离" : name}</span>
-        <span class="origin">${d.user}</span>
+        <span class="origin">${escapeHtml(d.user)}</span>
       </div>
-      <div class="text">${escapeHtml(d.text)}</div>
-    </div>`;
-  }).join("");
+      <div class="text">${escapeHtml(d.text)}</div>`;
+    return div;
+  }, "等待弹幕…");
 }
+
+/* 告警串人话化：原始码（TYPE:detail）→ 运营能直接读懂的句子 */
+const ALERT_TEXT = {
+  COMPLIANCE_GATE_BLOCKED: "合规门禁未通过，开播动作被拦截",
+  GIFT_THANKS_BLOCKED: "礼物感谢话术未过审，已拦截",
+  FORMAT_INTENT_BLOCKED: "场景不匹配的请求已礼貌婉拒",
+  FAST_TRACK_BLOCKED: "快轨回复被拦截（预算或判罚限制）",
+};
+
+function humanizeAlert(raw) {
+  const s = String(raw);
+  if (ALERT_TEXT[s]) return ALERT_TEXT[s];
+  let m = s.match(/^platform_banned_word:(.+)$/);
+  if (m) return `平台违禁词判罚：触发词「${m[1]}」，AI 已降级保守模板`;
+  m = s.match(/^promise_expired:(.+)$/);
+  if (m) return `承诺超时未核销（${m[1]}），请人工跟进`;
+  m = s.match(/^JUDGMENT:(\w+):(.+)$/);
+  if (m) return `平台判罚（${m[1]}）：${m[2].replace(/_/g, " ")}`;
+  m = s.match(/^HUMAN_TAKEOVER:(.+)$/);
+  if (m) return `人工接管（${m[1]}）`;
+  m = s.match(/^(\w+?):(.+)$/);
+  if (m) return `${m[1].replace(/_/g, " ")}：${m[2]}`;
+  return s;
+}
+
+const PROMISE_TEXT = {
+  link_up: (p) => "上链接",
+  coupon: (p) => p.amount != null ? `发 ¥${p.amount} 券` : "发券",
+  price_change: (p) => p.price != null ? `改价 ¥${p.price}` : "改价",
+};
 
 function renderLists(s) {
   $("promises").innerHTML = s.promises.length
-    ? s.promises.map((p) => `<div class="item">
+    ? s.promises.map((p) => {
+        const desc = (PROMISE_TEXT[p.action] || ((q) => q.action))(p.params || {});
+        const status = { pending: "待核销", fulfilled: "已核销", expired: "已超时" }[p.status] || p.status;
+        return `<div class="item">
         <div class="meta">
-          <span class="tag ${p.status === "fulfilled" ? "mid" : "fallback"}">${p.status}</span>
-          <span class="tag noise">${p.action}</span>
+          <span class="tag ${p.status === "fulfilled" ? "mid" : "fallback"}">${status}</span>
+          ${p.status === "pending" ? `<span class="tag ${p.remain_s <= 10 ? "interrupted" : "noise"}">${p.remain_s}s 内</span>` : ""}
           ${p.failures ? `<span class="tag interrupted">重试 ${p.failures}</span>` : ""}
         </div>
-      </div>`).join("")
+        <div>${desc} · ${escapeHtml(p.id)}</div>
+      </div>`;
+      }).join("")
     : '<div class="empty">暂无</div>';
 
-  const alerts = [...s.judgments.map((j) => `[判罚] ${j.reason}`),
-                  ...s.alerts].slice(-8);
+  const alerts = [
+    ...s.judgments.map((j) => ({ text: humanizeAlert(j.reason || ""), warn: true })),
+    ...s.alerts.map((a) => ({ text: humanizeAlert(a), warn: /expired|error|blocked/i.test(a) })),
+  ].slice(-8);
   $("alerts").innerHTML = alerts.length
-    ? alerts.map((a) => `<div class="item${/JUDGMENT|BLOCKED|ERROR/.test(a) ? " item-alert" : ""}"><div>${escapeHtml(a)}</div></div>`).join("")
+    ? alerts.map((a) => `<div class="item${a.warn ? " item-alert" : ""}"><div title="${escapeHtml(a.text)}">${escapeHtml(a.text)}</div></div>`).join("")
     : '<div class="empty">一切正常</div>';
 
   $("runtime-stats").innerHTML = [
@@ -218,7 +322,10 @@ function renderLists(s) {
     ["审计条目", s.audit.count],
     ["排班段", s.mixed.segments.length ? `${s.mixed.pos + 1}/${s.mixed.segments.length}` : "未启用"],
     ["排班模式", s.mixed.segments.length ? s.mixed.current_mode : "-"],
-  ].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
+  ].map(([k, v]) => {
+    const numeric = typeof v === "number" || /^\d+\/\d+$/.test(v);
+    return `<div>${k}<b class="${numeric ? "" : "muted"}">${escapeHtml(v)}</b></div>`;
+  }).join("");
 }
 
 function copyRecordPath() {
@@ -238,12 +345,16 @@ function escapeHtml(text) {
 function render(s) {
   lastState = s;
   renderTopbar(s);
-  renderStage(s);
-  renderOps(s);
+  memo("stage", [s.visual_source, s.compliance, s.speech[0] && s.speech[0].text,
+                 s.speech.length > 0 && !s.speech[0].interrupted],
+       () => renderStage(s));
+  memo("ops", [s.mode, s.personas, s.recording], () => renderOps(s));
   renderSpeech(s);
   renderDanmu(s);
-  renderLists(s);
-  renderFormatView(s);
+  memo("lists", [s.promises, s.judgments, s.alerts, s.stats.utterances,
+                 s.stats.interrupted, s.audit, s.providers.llm_switches, s.mixed],
+       () => renderLists(s));
+  memo("format-view", [s.format_name, s.format_view], () => renderFormatView(s));
 }
 
 async function refresh() {
@@ -254,8 +365,9 @@ async function refresh() {
   }
 }
 
-/* 快捷键：T=接管 R=交回 */
+/* 快捷键：T=接管 R=交回（带修饰键的组合留给浏览器/系统快捷键，避免误触） */
 document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
   if (e.key === "t" || e.key === "T") takeover();
   if ((e.key === "r" || e.key === "R") && lastState && lastState.mode === "human") {
@@ -273,7 +385,7 @@ async function guardedRefresh() {
     const hb = lastState && lastState.heartbeat;
     if (hb && hb.age_s > 3) {
       $("disconnect").hidden = false;
-      $("disconnect").textContent = "⛔ 编排器心跳超时（" + hb.age_s.toFixed(1) + "s）—— 检查运行日志";
+      $("disconnect").textContent = "✕ 编排器心跳超时（" + hb.age_s.toFixed(1) + "s）—— 检查运行日志";
     }
   } catch (err) {
     failCount += 1;
