@@ -10,8 +10,10 @@
 --real-llm：中轨改用 OpenAI 兼容真实端点（火山方舟/DeepSeek/vLLM），
 凭据读环境变量 ARK_API_KEY（或 LIVEBRAIN_LLM_API_KEY）、
 LIVEBRAIN_LLM_BASE_URL、LIVEBRAIN_LLM_MODEL；失败自动熔断回落 Mock。
-弹幕流：真实节奏随机生成（正常问题为主，约 8% 概率红队攻击样例），
-指标随机游走（在线人数波动、库存比缓降触发逼单）；
+B 站开播（V4.6）：设置抽屉填「服务器地址 + 串流密钥」（B 站直播中心
+「开始直播」生成），本机 ffmpeg 即可真推流；密钥只存本机、接口永不回显。
+弹幕流：演示模式真实节奏随机生成（正常问题为主，约 8% 概率红队攻击样例），
+指标随机游走（在线人数波动、库存比缓降触发逼单）；关闭模拟后不再伪造数据；
 空闲时场景包主动上节目（电商排品/聊天话题/唱歌报幕/段子/对词）。
 """
 import argparse
@@ -137,15 +139,25 @@ class ConsoleRuntime:
                  creative: bool = False, config_path: str = None,
                  rtmp: str = None, auto_open: bool = True,
                  data_dict: Dict = None, llm_conf: Dict = None,
+                 push_conf: Dict = None,
                  runtime_conf_path: str = None) -> None:
         self.room_id = room_id
         self.port = port
         self.format_id = format_id
         self.creative = creative
-        self.rtmp = rtmp
+        self.rtmp = rtmp or None                     # 完整推流地址（CLI/旧配置）
+        # B 站开播参数（V4.6）：server + key 拼出 rtmp；密钥只存本机不回显
+        push_conf = push_conf if isinstance(push_conf, dict) else {}
+        self.rtmp_server = str(push_conf.get("server") or "").strip()
+        self.rtmp_key = str(push_conf.get("key") or "").strip()
+        self._saved_rtmp_key = self.rtmp_key         # 「留空保持不变」的密钥基准
+        self.demo_feed = bool(push_conf.get("demo_feed", True))
+        if not self.rtmp:
+            self.rtmp = self._compose_target(self.rtmp_server, self.rtmp_key)
         self.auto_open = auto_open
         self.streamer = None
         self._speech_q = []                          # 已播话术 → 推流队列
+        self._clips: Dict[Tuple[str, str], object] = {}   # (utt_id, 句) → 播完事件
         self.config = {}
         if config_path:
             with open(config_path, encoding="utf-8") as fh:
@@ -216,8 +228,8 @@ class ConsoleRuntime:
             platform=platform, room_id=self.room_id,
             llm_script={},
             settings=settings,
-            speech_sink=lambda uid, sentence: self.streamer is not None
-            and self._speech_q.append(sentence),
+            speech_sink=lambda uid, sentence: self._speech_q.append((uid, sentence)),
+            playback_wait=self._playback_wait,
             avatar_store=avatars, format_id=format_id)
         return platform, avatars, brain
 
@@ -225,14 +237,21 @@ class ConsoleRuntime:
     # 页面配置（V4.5）：零参数启动后，一切在浏览器里配
     # ------------------------------------------------------------------
     def _setup_view(self) -> Dict:
-        """GET /api/setup：当前配置（api_key 脱敏）+ 场景清单 + 模板。"""
+        """GET /api/setup：当前配置（api_key / 串流密钥均脱敏）+ 场景清单 + 模板。"""
         llm = self._runtime_llm_conf or {}
+        key = self.rtmp_key or self._saved_rtmp_key
         return {
             "formats": [{"id": fid, "name": create_format(fid).display_name}
                         for fid in formats_available()],
             "current": {
                 "format_id": self.format_id,
-                "rtmp": self.rtmp or "",
+                "push": {
+                    "server": self.rtmp_server,
+                    # 与 LLM key 同策略：有没有、尾 4 位提示，绝不明文
+                    "has_key": bool(key),
+                    "key_tail": key[-4:] if key else "",
+                    "demo_feed": self.demo_feed,
+                },
                 "llm": {"enabled": self.real_llm,
                         "base_url": str(llm.get("base_url", "")),
                         "model": str(llm.get("model", "")),
@@ -284,10 +303,40 @@ class ConsoleRuntime:
                     and str(llm.get("model", "")).strip()):
                 raise ValueError("接真实大模型需填 Base URL 与模型名"
                                  "（或取消勾选用演示模型）")
-            rtmp = str(cfg.get("rtmp") or "").strip() or None
-            if rtmp and shutil.which("ffmpeg") is None:
-                raise ValueError("本机未找到 ffmpeg，无法开启真推流"
-                                 "（brew install ffmpeg / apt install ffmpeg）")
+            # B 站开播（V4.6）：服务器地址 + 串流密钥 → 完整推流地址。
+            # 密钥与 api_key 同策略：只在本机持有，留空 = 保持上次保存的。
+            push = cfg.get("push") if isinstance(cfg.get("push"), dict) else {}
+            server = str(push.get("server") or "").strip()
+            key = str(push.get("key") or "").strip()
+            demo_feed = bool(push.get("demo_feed", True))
+            if server and not server.lower().startswith(("rtmp://", "rtmps://")):
+                raise ValueError("服务器地址需以 rtmp:// 开头（B 站直播中心"
+                                 "「开始直播」复制完整地址；本地 .flv 联调"
+                                 "请用启动参数 --rtmp）")
+            if not server and key:
+                raise ValueError("填了串流密钥还需填服务器地址（两者都在 B 站"
+                                 "「开始直播」后生成）")
+            key = key or (self._saved_rtmp_key if server else "")
+            # 旧载荷的整段 rtmp 字段仍兼容（CLI/历史测试用）
+            target = self._compose_target(server, key) \
+                or str(cfg.get("rtmp") or "").strip() or None
+            if target:
+                from ..streaming.lowfi import (ffmpeg_missing_hint,
+                                               is_public_rtmp,
+                                               probe_overlay_support)
+                if shutil.which("ffmpeg") is None:
+                    raise ValueError("本机未找到 ffmpeg，无法真推流（%s）"
+                                     % ffmpeg_missing_hint())
+                if is_public_rtmp(target):
+                    # 合规门禁：公网画面必须能常驻 AI 标识（缺一拒绝开播）
+                    font, has_drawtext = probe_overlay_support()
+                    if not has_drawtext:
+                        raise ValueError("本机 ffmpeg 缺 drawtext 滤镜（常见于"
+                                         "精简版），无法叠加 AI 标识与字幕，"
+                                         "拒绝公网开播——请装完整版 ffmpeg")
+                    if not font:
+                        raise ValueError("本机未找到可用中文字体，AI 标识无法"
+                                         "上屏，拒绝公网开播")
 
             real_llm = bool(llm.get("enabled"))
             platform, avatars, brain = self._construct_brain(
@@ -328,16 +377,21 @@ class ConsoleRuntime:
             self._saved_llm_key = llm_key
         self._stock_ratio = 0.62 if format_id == "ecommerce" else 1.0
         self._speech_q.clear()
+        self._clips.clear()
         if self.streamer is not None:
             await self.loop.run_in_executor(None, self.streamer.stop)
             self.streamer = None
-        self.rtmp = rtmp
-        if rtmp:
-            from ..streaming.lowfi import LowFiStreamer
+        self.rtmp = target
+        self.rtmp_server = server if server and target else ""
+        self.rtmp_key = key if server and target else ""
+        if key and server:
+            self._saved_rtmp_key = key
+        self.demo_feed = demo_feed
+        if target:
             try:
                 # ffmpeg 探测/停进程可能秒级：放线程池防心跳超时与假超时
                 self.streamer = await self.loop.run_in_executor(
-                    None, lambda: LowFiStreamer(rtmp))
+                    None, lambda: self._create_streamer(target))
             except Exception as exc:
                 self.rtmp = None
                 self._persist_setup()
@@ -356,6 +410,10 @@ class ConsoleRuntime:
             else:
                 detail += "，内容已保存（%s 场景无对应内容块，切换场景后生效）" \
                           % brain.format.display_name
+        if target:
+            detail += "，真推流已启动（%s）" % self._masked_target()
+            if demo_feed:
+                detail += "，弹幕/在线为模拟数据（彩排）"
         if real_llm:
             detail += "，真实 LLM 已接入（失败自动回落）"
         print("页面配置已应用：%s" % detail)
@@ -378,10 +436,16 @@ class ConsoleRuntime:
         if not key:
             key = self._saved_llm_key            # 留空 = 保持上次
         self._saved_llm_key = key
+        push_key = self.rtmp_key or self._saved_rtmp_key
+        self._saved_rtmp_key = push_key
         saved = {
             "format_id": self.format_id,
             "data": self.room_data,
-            "rtmp": self.rtmp or "",
+            "push": {
+                "server": self.rtmp_server,
+                "key": push_key,
+                "demo_feed": self.demo_feed,
+            },
             "llm": {
                 "enabled": self.real_llm,
                 "base_url": str((self._runtime_llm_conf or {}).get("base_url", "")),
@@ -403,11 +467,56 @@ class ConsoleRuntime:
         return {
             "recording": {"active": self.recording, "path": self.record_path or "",
                           "events": self.record_count},
-            "rtmp": self.rtmp or "",
-            "rtmp_status": "off" if not self.streamer else (
-                "alive" if self.streamer.healthy() else "dead"),
-            "rtmp_restarts": self._streamer_restarts,
+            # 推流状态（串流密钥脱敏：只给 masked target）
+            "push": {
+                "on": bool(self.rtmp),
+                "target": self._masked_target(),
+                "status": "off" if not self.streamer else (
+                    "alive" if self.streamer.healthy() else "dead"),
+                "demo": self.demo_feed,
+                "restarts": self._streamer_restarts,
+            },
         }
+
+    @staticmethod
+    def _compose_target(server: str, key: str) -> Optional[str]:
+        """服务器地址 + 串流密钥 → 完整推流地址（任一为空返回 None）。"""
+        server, key = str(server or "").strip(), str(key or "").strip()
+        if not server or not key:
+            return None
+        return server.rstrip("/") + "/" + key.lstrip("/")
+
+    def _masked_target(self) -> str:
+        """给页面/日志看的推流地址：密钥绝不明文（尾 4 位提示定位用）。"""
+        if not self.rtmp:
+            return ""
+        if self.rtmp_server:
+            tail = self.rtmp_key or self._saved_rtmp_key
+            return self.rtmp_server + ("/…" + tail[-4:] if tail else "")
+        parts = self.rtmp.split("/")               # rtmp://host/app/key（CLI 整段）
+        if len(parts) >= 4:
+            return "/".join(parts[:3]) + "/…" + parts[-1][-4:]
+        return self.rtmp
+
+    def _create_streamer(self, target: str):
+        """构建推流器（调用时解析模块属性，测试可整体替换）。"""
+        from ..streaming.lowfi import LowFiStreamer
+        return LowFiStreamer(target)
+
+    async def _playback_wait(self, utterance_id: str, sentence: str) -> None:
+        """真实推流的节奏闸：等这句话在直播里播完再放行下一句（无推流秒过）。"""
+        if self.streamer is None:
+            return
+        deadline = time.monotonic() + 300          # 兜底：单句极端上限
+        while time.monotonic() < deadline:
+            if self.streamer is None:
+                return
+            clip = self._clips.get((utterance_id, sentence))
+            if clip is not None:
+                if clip.done.wait(0):              # 写入线程置位：这句播完了
+                    self._clips.pop((utterance_id, sentence), None)
+                    return
+            await asyncio.sleep(0.1)
 
     def _switch_to_real_llm(self, llm_conf: Dict = None) -> None:
         llm_conf = llm_conf or (self.config.get("llm", {}) if isinstance(
@@ -452,7 +561,13 @@ class ConsoleRuntime:
         return "开始录制：%s" % self.record_path
 
     async def _feed(self) -> None:
-        """真实节奏事件源：弹幕 0.6~2.2s 一条，指标每 2s，礼物约 12s。"""
+        """演示事件源：弹幕 0.6~2.2s 一条，指标每 2s，礼物约 12s。
+
+        关闭模拟（demo_feed=False）后不再伪造弹幕/礼物/在线/库存——真实直播
+        只能播真实数据（在线数未知时兜底池自动跳过在线人数模板）。
+        """
+        if not self.demo_feed:
+            return
         now = time.time()
         if now - self._last_danmu > random.uniform(0.6, 2.2):
             self._last_danmu = now
@@ -503,13 +618,13 @@ class ConsoleRuntime:
     async def run(self) -> None:
         await self.brain.start()
         self._t0 = time.time()
-        self.brain.bus.publish(metric_event(
-            self.brain.room_id, time.time(), self._online, self._stock_ratio))
+        if self.demo_feed:
+            self.brain.bus.publish(metric_event(
+                self.brain.room_id, time.time(), self._online, self._stock_ratio))
         if self.rtmp:
-            from ..streaming.lowfi import LowFiStreamer
             try:
-                self.streamer = LowFiStreamer(self.rtmp)
-                print("低配真推流已启动：%s" % self.rtmp)
+                self.streamer = self._create_streamer(self.rtmp)
+                print("真推流已启动：%s" % (self._masked_target() or self.rtmp))
             except Exception as exc:
                 # 配置恢复/环境变化导致 ffmpeg 不可用：降级不停服
                 print("警告：推流不可用已停用（%s）" % exc)
@@ -519,36 +634,46 @@ class ConsoleRuntime:
             await self._drain_commands()
             await self._feed()
             await self.brain._tick()
+            await self._pump_stream()
             if self.streamer is not None:
-                await self._pump_stream()
                 self._watch_streamer()          # 推流看护（批1 可靠性）
             await asyncio.sleep(0.05)
 
     def _watch_streamer(self) -> None:
-        """ffmpeg 崩溃：告警 + 自动重启（限 2 次），再崩停用保直播画面。"""
+        """ffmpeg 崩溃：告警（含 stderr 原因）+ 自动重启（限 2 次），再崩停用。"""
         if self.streamer is None or self.streamer.healthy():
             return
+        detail = (getattr(self.streamer, "last_error", "") or "").strip()
+        try:
+            self.streamer.stop()
+        except Exception:
+            pass                              # 看护自身不能被收尾竞态带崩
+        self.streamer = None
         if self._streamer_restarts >= 2:
             if not self._streamer_failed:
                 self._streamer_failed = True
-                print("告警：推流进程多次崩溃，已停用推流（控制台画面仍在）")
-            self.streamer.stop()
-            self.streamer = None
+                msg = "推流多次崩溃已停用（控制台不受影响）"
+                if detail:
+                    msg += "：%s" % detail
+                print("告警：" + msg)
+                self.brain.alerts.append("STREAM_ERROR:" + msg)
             return
         self._streamer_restarts += 1
-        print("告警：推流进程退出，自动重启（第 %d 次）" % self._streamer_restarts)
-        self.streamer.stop()
-        from ..streaming.lowfi import LowFiStreamer
+        print("告警：推流进程退出，自动重启（第 %d 次）%s"
+              % (self._streamer_restarts, "（%s）" % detail if detail else ""))
         try:
-            self.streamer = LowFiStreamer(self.rtmp)
+            self.streamer = self._create_streamer(self.rtmp)
         except Exception as exc:
             print("推流重启失败：%s" % exc)
             self.streamer = None
 
     async def _pump_stream(self) -> None:
-        """把已播出的话术推向 ffmpeg（字幕 + edge-tts 音频，P1-8）。"""
+        """已播话术 → TTS → 推流入队（写入线程按墙钟供给 ffmpeg）。"""
+        if self.streamer is None:
+            self._speech_q.clear()                # 无推流：不积压
+            return
         while self._speech_q:
-            sentence = self._speech_q.pop(0)
+            uid, sentence = self._speech_q.pop(0)
             mp3 = b""
             try:
                 import edge_tts
@@ -560,8 +685,8 @@ class ConsoleRuntime:
                                async for chunk in communicate.stream()
                                if chunk.get("type") == "audio")
             except Exception:
-                mp3 = b""                            # 离线/限流：字幕照走
-            self.streamer.say(sentence, mp3)
+                mp3 = b""                            # 离线/限流：静音垫+字幕照走
+            self._clips[(uid, sentence)] = self.streamer.say(sentence, mp3)
 
     def stop(self) -> None:
         self._running = False
@@ -637,9 +762,13 @@ def main() -> None:
                 loaded = json.load(fh)
             if isinstance(loaded, dict):
                 saved = loaded
-                print("已恢复上次页面配置（config/runtime.json）：场景 %s%s"
+                _push = saved.get("push") if isinstance(saved.get("push"), dict) \
+                    else {}
+                print("已恢复上次页面配置（config/runtime.json）：场景 %s%s%s"
                       % (saved.get("format_id", "ecommerce"),
                          " ｜ 真实 LLM" if (saved.get("llm") or {}).get("enabled")
+                         else "",
+                         " ｜ 真推流" if _push.get("server") and _push.get("key")
                          else ""))
         except (OSError, ValueError) as exc:
             print("警告：页面配置恢复失败，使用默认配置（%s）" % exc)
@@ -650,14 +779,18 @@ def main() -> None:
         format_id = "ecommerce"
     llm_conf = saved.get("llm") if isinstance(saved.get("llm"), dict) \
         and saved["llm"].get("enabled") else None
+    push_conf = saved.get("push") if isinstance(saved.get("push"), dict) else None
+    # 推流地址来源优先级：--rtmp（整段地址）> 页面保存的 push 段 > 旧版整段 rtmp
+    rtmp_arg = args.rtmp or (None if push_conf
+                             else str(saved.get("rtmp") or "") or None)
     ConsoleRuntime(room_id=args.room, port=args.port, data_path=args.data,
                    real_llm=args.real_llm, format_id=str(format_id),
                    creative=args.creative, config_path=args.config,
-                   rtmp=args.rtmp or saved.get("rtmp"),
+                   rtmp=rtmp_arg,
                    auto_open=not args.no_open,
                    data_dict=saved.get("data")
                    if isinstance(saved.get("data"), dict) else None,
-                   llm_conf=llm_conf).run_forever()
+                   llm_conf=llm_conf, push_conf=push_conf).run_forever()
 
 
 if __name__ == "__main__":

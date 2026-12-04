@@ -81,8 +81,8 @@
 
 | 指标 | 当前值 | 趋势 |
 |---|---|---|
-| 测试用例 | **162 全绿**（Windows 实测：161 通过 + 1 ffmpeg 冒烟条件跳过） | … → Windows 平台批 160 → 页面配置批 +2 |
-| 测试覆盖场景 | 注入/填槽/规则/原子/过滤/审计链/管线打断/降级/场控/人设/聚合/接管/回放/红队集/Provider/filler/端到端/混播/形象资产/控制台 HTTP | — |
+| 测试用例 | **180 全绿**（Windows 实测：179 通过 + 1 ffmpeg 冒烟条件跳过） | … → 页面配置批 162 → B 站开播批 +18 |
+| 测试覆盖场景 | 注入/填槽/规则/原子/过滤/审计链/管线打断/降级/场控/人设/聚合/接管/回放/红队集/Provider/filler/端到端/混播/形象资产/控制台 HTTP/推流时间线与门禁 | — |
 | 外部依赖（运行时） | **0**（纯标准库；edge-tts 可选） | 保持 |
 | Python 兼容 | 3.9+ ｜ Mac 壳需 swiftc（Xcode CLT） | — |
 | 模块数 | 33 个（livebrain 包）+ mac/ 原生壳 | — |
@@ -91,7 +91,7 @@
 回归命令：
 
 ```bash
-python3 -m pytest tests/ -q          # 120 用例
+python3 -m pytest tests/ -q          # 180 用例
 python3 -m livebrain.console         # 网页运营控制台（127.0.0.1:8765）
 mac/run.sh                           # Mac 原生应用（自动拉起服务）
 python3 tools/replay.py record --out /tmp/s.jsonl && python3 tools/replay.py check --in /tmp/s.jsonl
@@ -132,5 +132,7 @@ python3 demo/run_demo.py             # 全场景演示
 | 2026-12-04 | （本批·页面配置 V4.5） | **零参数启动 + 全页面配置**（用户需求：整个项目快速启动，配置尽量都在页面上操作）：`python -m livebrain.console` → 浏览器「设置」抽屉完成场景切换（5 场景+说明+模板联动）/ 直播内容 JSON 编辑（就地红字）/ 真实 LLM（api_key 密文、GET 脱敏 has_key、留空保持上次）/ RTMP；`POST /api/setup` 事件循环内**原子热重建**（提交点前校验失败不动运行中直播，成功 toast+徽章自动切换）；配置持久化 `config/runtime.json`（gitignore）零参数重启自动恢复；roomdata 拆出 `load_room_dict` 对象接口同套校验。⚠隔离评审子代理因模型配额耗尽未运行，主会话对抗自审替代（已标注）：修复 autoload 下 ffmpeg 缺失启动崩（P1 降级不停服）、配置请求迟到应用（10s 过期丢弃）、LLM 缺端点校验、持久化损坏类型防御；主操作按钮红→蓝语义修正。测试 160→162（+setup 端到端 +密钥脱敏/保持）；README 使用路径重写为页面上配置主路径 |
 | 2026-12-04 | （本批·隔离复审整改） | 额度恢复后补隔离双复审，抓出主会话自审遗漏的真问题并全部修复：**对抗 QA（1×P0+2×P1+8×P2）**——P0「未编辑即应用静默清空用户直播间数据」（前端区分未动模板/未动数据：前者不提交后者幂等重发，读取失败禁用应用钮，浏览器复验数据存活）；P1×2 api_key 留空保持只在磁盘兑现（运行链补齐 `_saved_llm_key`；密钥基准无条件从磁盘读回与 enabled 无关）；P2 autoload 坏数据降级、新推流看护额度重置、旧 brain 在飞任务 cancel（防旧话术漏进新推流）、ffmpeg 操作进线程池（防事件循环秒级阻塞心跳超时）、**Windows 双开同端口脑裂（SO_EXCLUSIVEADDRUSE 独占绑定）**、payload 类型前置校验、CLI 显式参数优先于存量配置、runtime.json 原子写（tmp+os.replace）。**毒舌审美三轮（3.25→3.875）**——P0 数据清空双路径确认修复；3×P1 修复：场景错配假"已装载"文案改如实反馈、抽屉主按钮 207px→51px（flex:1 限定横排）、LLM 机器名不上屏（LLM_LABEL 人话映射 + 熔断回落琥珀 ⚠ 警示 chip）；P2：has_key 与磁盘/运行链一致、checkbox 行对位、whitelist 文案矛盾消除、hint 12px、Ctrl+Enter 快捷应用。测试 162→**166 全绿** |
 | 2026-12-04 | （本批·最后一公里） | 毒舌复审卡点（product_focus 裸 JSON 单一入口）清掉：**结构化内容编辑**——music/chat/standup 三类高频块 chip 编辑器（每行一条+删除+添加，段子单行「铺垫＝包袱」只切首个分隔符），JSON 文本域折叠进「高级」checkbox（chip 改动自动回写合并）；JSON 错误文案中文化；附带修正 chip 路径 toast 误报（roomdata 新增 `format_content_loaded()`，detail 按真实装载状态二选一：「场景内容已装载」/「内容已保存（X场景无对应内容块，切换场景后生效）」，两条路径实测正确）。chip 全路径浏览器实测（增删改+Ctrl+Enter+持久化回读）通过；166 全绿保持 |
+
+| 2026-12-05 | （本批·B 站开播 V4.6） | **真推流可用**（用户需求：页面配置 B 站服务器地址+串流密钥，配好即开播）：①页面「B 站开播」两栏（服务器地址/串流密钥）→ 服务端拼 RTMP 地址；密钥与 api_key 同策略（只存 runtime.json、接口/日志只给尾 4 位、留空保持上次）；`/api/state` 不再回显完整 RTMP 地址（旧字段含密钥，P0 级泄漏面收敛）。②**音频时间线重写**：单写入线程独占 ffmpeg stdin（话术即写 + 墙钟静音垫 + MP3 帧级时长计量 `_mp3_seconds`），长推流音画不漂移；`SpeechClip.done` 播完事件 + pipeline `playback_wait` 钩子——真实推流按真实语速逐句推进，演示模式秒过不变速。③**公网开播门禁**：`probe_overlay_support()` 探测中文字体/drawtext（缓存），缺任一拒绝公网推流（AI 标识常驻是合规底线）；ffmpeg 缺失报安装命令。④**模拟数据开关**（默认开=彩排；关闭后不伪造弹幕/礼物/在线，online≤0 时兜底池跳过 `{online}` 模板——不对真观众播"0 位宝宝在线"）。⑤推流看护带 ffmpeg stderr 尾巴（`last_error`→STREAM_ERROR 告警上屏）；AAC 44.1k 对齐 RTMP 转码链。⑥抽屉提交区 sticky 常驻（表单变长后主按钮不滚出视野）。测试 162→180（+mp3 帧解析/门禁缓存/push 校验与脱敏端到端/留空保持/节奏闸/demo 开关/兜底跳过/看护告警）；浏览器目检：首屏/抽屉/窄屏 720/错误路径/零报错。⚠诚实边界：本机无 ffmpeg，真实推流进程路径由假推流器测试代打 + dry-run 命令构建验证，实推冒烟待用户装 ffmpeg 后的首次真播（密钥用户自取） |
 
 > **ABoost 收尾注记（2026-12-04）**：V4.5 页面配置批次的毒舌终审为 **4.0/5.0 放行（P0=0，P1=0）**，四轮隔离评审累计 47 个问题点全部实测闭环；整改已入库 `db81581`。ABoost 状态机的正式 `record_review`/`complete` 登记因当日会话工具调用异常未能写入，本注记即为终审结论的事实记录——后续会话如需补登记，分数与问题清单以本节与 `db81581` commit message 为准。

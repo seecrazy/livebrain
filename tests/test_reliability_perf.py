@@ -142,8 +142,10 @@ def test_streamer_watchdog_restart_and_disable():
         runtime.streamer.dead = True
         runtime._watch_streamer()               # 第三次崩：停用保画面
         assert runtime.streamer is None and runtime._streamer_failed
-        state = {}
-        runtime._extra_state()
-        assert runtime._extra_state()["rtmp_status"] == "off"
+        push = runtime._extra_state()["push"]
+        # on=仍配置着推流地址（页面持续显示 ✗ 提醒），status=当前无进程
+        assert push["status"] == "off" and push["on"] is True
+        # 停用要上屏告警（含 stderr 原因，运营在页面能看到）
+        assert any(a.startswith("STREAM_ERROR:") for a in runtime.brain.alerts)
     finally:
         lowfi_mod.LowFiStreamer = original_lowfi

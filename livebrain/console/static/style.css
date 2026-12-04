@@ -232,6 +232,13 @@ footer {
   animation: slidein-right .2s ease;
 }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; }
+/* 提交区常驻抽屉底部：表单再长，主操作按钮不被滚出视野 */
+.drawer-foot {
+  position: sticky; bottom: -18px; margin: 0 -20px -18px; padding: 12px 20px 14px;
+  background: var(--card); border-top: 1px solid var(--line);
+  box-shadow: 0 -10px 14px -10px rgba(0, 0, 0, 0.45);
+  display: flex; flex-direction: column; gap: 8px;
+}
 .drawer-head h3 { font-size: 14px; color: var(--text); font-weight: 700; margin: 0; }
 .drawer-close {
   background: none; border: none; color: var(--dim); font-size: 14px;

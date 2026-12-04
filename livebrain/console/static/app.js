@@ -150,15 +150,18 @@ function renderTopbar(s) {
   });
   const m = $("metric-chips");
   if (m) {
+    const push = s.push || {};
     memo("metric-chips", [s.online, s.stats.danmu_last_min,
-                          s.stats.replies_last_min, s.rtmp, s.rtmp_status],
+                          s.stats.replies_last_min,
+                          push.on, push.status, push.demo],
          () => {
       m.innerHTML = [
         chip(`在线 <b>${s.online}</b>`, "online"),
         chip(`弹幕/分 <b>${s.stats.danmu_last_min ?? "-"}</b>`, ""),
         chip(`回复/分 <b>${s.stats.replies_last_min ?? "-"}</b>`, ""),
-        s.rtmp ? chip(`推流 <b>${s.rtmp_status === "alive" ? "✓" : "✗"}</b>`,
-                      s.rtmp_status === "alive" ? "mode-ai" : "rtmp-dead") : "",
+        push.on ? chip(
+            `推流 <b>${push.status === "alive" ? "✓" : "✗"}</b>${push.demo ? " · 模拟数据" : ""}`,
+            push.status === "alive" ? "mode-ai" : "rtmp-dead") : "",
       ].join("");
     });
   }
@@ -288,6 +291,8 @@ function humanizeAlert(raw) {
   if (m) return `平台判罚（${m[1]}）：${m[2].replace(/_/g, " ")}`;
   m = s.match(/^HUMAN_TAKEOVER:(.+)$/);
   if (m) return `人工接管（${m[1]}）`;
+  m = s.match(/^STREAM_ERROR:(.+)$/);
+  if (m) return `推流异常（${m[1]}）`;
   m = s.match(/^(\w+?):(.+)$/);
   if (m) return `${m[1].replace(/_/g, " ")}：${m[2]}`;
   return s;
@@ -569,7 +574,13 @@ function fillSetup(view) {
   $("su-llm-model").value = llm.model || "";
   $("su-llm-key").value = "";
   $("su-llm-key").placeholder = llm.has_key ? "已保存（留空保持不变）" : "API Key（仅保存在本机）";
-  $("su-rtmp").value = cur.rtmp || "";
+  const push = cur.push || {};
+  $("su-push-server").value = push.server || "";
+  $("su-push-key").value = "";
+  $("su-push-key").placeholder = push.has_key
+    ? `已保存 …${push.key_tail}（留空保持不变）`
+    : "推流码（B 站「开始直播」后生成）";
+  $("su-demo-feed").checked = push.demo_feed !== false;
 }
 
 $("su-format")?.addEventListener("change", () => {
@@ -655,7 +666,11 @@ async function applySetup() {
       body: JSON.stringify({
         format_id: $("su-format").value,
         data: data || null,
-        rtmp: $("su-rtmp").value.trim(),
+        push: {
+          server: $("su-push-server").value.trim(),
+          key: $("su-push-key").value,                // 留空=服务端保持上次
+          demo_feed: $("su-demo-feed").checked,
+        },
         llm: {
           enabled: $("su-llm-on").checked,
           base_url: $("su-llm-url").value.trim(),

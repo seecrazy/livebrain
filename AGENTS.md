@@ -13,11 +13,12 @@
 - **验证命令**：`python -m pytest -q`（全绿才能提交；ffmpeg FLV 冒烟在本机无 ffmpeg 时自动跳过，属正常）。
 - **本机无 node**：JS 语法校验用 vm 方式（或浏览器控制台），不要跑 `node`/`npm`。
 - **跨平台**：路径处理三平台（macOS/Linux/Windows）都要过——字体查找、临时文件（macOS 壳约定 `/tmp`，其余平台用 `tempfile.gettempdir()`）、ffmpeg filter 里的盘符冒号转义，见 `livebrain/streaming/lowfi.py`。
+- **ffmpeg stdin 单写者**（V4.6）：`LowFiStreamer` 的音频管道只归内部写入线程碰（可能被 `-re` 节流阻塞，编排器事件循环绝不直接 write）；音频时长靠 MP3 帧级解析推进，不猜。公网推流必须过 AI 标识门禁（`probe_overlay_support`），本地 `.flv` 联调不过门禁——新代码不要绕开这两条。
 - **测试时序敏感**：编排器 Clock 的 `now()` 是真实墙钟，`scale=0` 下聚合窗口是否超时取决于机器速度。写断言时**不要 pin 依赖完成顺序的精确值**，pin 语义不变量（存在性/包含性/计数上下界），并注明原因。
 
 ## 控制台前端（livebrain/console/static/）
 
-- **配置优先走页面**（V4.5）：开播配置（场景/内容/LLM/RTMP）在「设置」抽屉完成，`POST /api/setup` 原子热应用；CLI 参数是显式覆盖（脚本化用），不要给页面功能再加 CLI-only 入口。配置持久化在 `config/runtime.json`（gitignore，含 api_key，接口永不回显明文）。
+- **配置优先走页面**（V4.5）：开播配置（场景/内容/LLM/B 站推流）在「设置」抽屉完成，`POST /api/setup` 原子热应用；CLI 参数是显式覆盖（脚本化用），不要给页面功能再加 CLI-only 入口。配置持久化在 `config/runtime.json`（gitignore，含 api_key 与串流密钥，**任何接口/日志永不回显明文**——只给 has_key + 尾 4 位；`/api/state` 不携带完整 RTMP 地址）。
 - 800ms 轮询渲染：**值守大屏的第一美德是安静稳定**。列表用 `syncStream()` 增量同步（key=ts+text），其余区块用 `memo()` 签名跳过无变化重渲；**任何动画只挂在新增节点上**（`.item.fresh`），严禁全量 `innerHTML` 重写带动画的容器。
 - 视觉纪律（Linear 式克制）：中性画布 + 单一强调色；语义色只留给需要人眼立即捕捉的状态（接管橙脉冲/告警红/审计绿）；身份元数据徽章一律中性，不加彩虹；表单主操作用 `.btn.primary` 蓝，`.btn.danger` 红只留给直播中的紧急动作。
 - 修改后必须实开浏览器目检：http://127.0.0.1:8765（token 见 `%TEMP%\livebrain-console-<port>.token`，macOS 为 `/tmp/...`），看首屏/接管态/窄屏 720px 三态 + Console 零报错。

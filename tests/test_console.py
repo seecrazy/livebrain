@@ -1,11 +1,14 @@
 """运营控制台（V4.3）：状态快照 + HTTP API + 控制指令闭环。"""
 import asyncio
 import json
+import shutil
 import threading
 import time
 import urllib.request
 
+import livebrain.streaming.lowfi as lowfi
 from livebrain.console.__main__ import ConsoleRuntime
+from livebrain.streaming.lowfi import SpeechClip
 from livebrain.console.server import serve
 from livebrain.config import Settings
 from livebrain.events import danmu_event, metric_event
@@ -343,6 +346,183 @@ def test_setup_chip_path_keeps_coexisting_blocks(tmp_path):
             "合并提交后其他场景块必须存活"
     finally:
         harness.stop()
+
+
+# ---------------------------------------------------------------- B 站开播（V4.6）
+def _mk_push_runtime(tmp_path, **kw):
+    return ConsoleRuntime(auto_open=False,
+                          runtime_conf_path=str(tmp_path / kw.pop(
+                              "conf", "runtime.json")), **kw)
+
+
+def test_push_compose_and_masking(tmp_path):
+    """server+key 拼接完整地址；密钥在任何对外视图里只露尾 4 位。"""
+    runtime = _mk_push_runtime(tmp_path)
+    assert runtime._compose_target("rtmp://a.com/live/", "/key-9f2c")         == "rtmp://a.com/live/key-9f2c"
+    assert runtime._compose_target("rtmp://a.com/live", "") is None
+
+    runtime2 = _mk_push_runtime(tmp_path, conf="r2.json", push_conf={
+        "server": "rtmp://d1.bilivideo.com/live",
+        "key": "stream-s3cret-77ab99c1"})
+    assert runtime2.rtmp == "rtmp://d1.bilivideo.com/live/stream-s3cret-77ab99c1"
+    masked = runtime2._masked_target()
+    assert "s3cret-77ab99c1" not in masked and masked.endswith("99c1")
+    state = runtime2._extra_state()["push"]
+    assert state["on"] is True
+    assert "s3cret-77ab99c1" not in state["target"]
+    assert "s3cret-77ab99c1" not in json.dumps(runtime2._setup_view())
+
+
+def test_apply_push_validations(tmp_path):
+    runtime = _mk_push_runtime(tmp_path)
+
+    def apply(cfg):
+        return runtime.loop.run_until_complete(runtime._apply_setup(cfg))
+
+    ok, detail = apply({"push": {"server": "http://a.com/live", "key": "k"}})
+    assert not ok and "rtmp://" in detail, "页面只收 RTMP 协议"
+    ok, detail = apply({"push": {"server": "", "key": "k"}})
+    assert not ok and "服务器地址" in detail, "光有密钥拼不出地址"
+    if shutil.which("ffmpeg") is None:
+        ok, detail = apply({"push": {"server": "rtmp://a.com/live", "key": "k"}})
+        assert not ok and "ffmpeg" in detail
+
+
+def test_apply_push_public_gate_requires_overlay(tmp_path, monkeypatch):
+    """公网推流的合规门禁：缺中文字体或缺 drawtext 都必须拒绝开播。"""
+    import livebrain.streaming.lowfi as lowfi
+    monkeypatch.setattr(shutil, "which", lambda _: "/fake/ffmpeg")
+    runtime = _mk_push_runtime(tmp_path)
+    for probe_ret, want in ((("/f.ttf", False), "drawtext"),
+                            ((None, True), "字体")):
+        monkeypatch.setattr(lowfi, "probe_overlay_support",
+                            lambda bin="ffmpeg", _r=probe_ret: _r)
+        ok, detail = runtime.loop.run_until_complete(runtime._apply_setup(
+            {"push": {"server": "rtmp://a.com/live", "key": "k"}}))
+        assert not ok and want in detail, detail
+
+
+def test_apply_push_success_masked_persist_and_keep(tmp_path, monkeypatch):
+    """成功路径：假推流器代打真进程——校验落盘/回显脱敏/留空保持/关闭。"""
+    import livebrain.streaming.lowfi as lowfi
+    monkeypatch.setattr(shutil, "which", lambda _: "/fake/ffmpeg")
+    monkeypatch.setattr(lowfi, "probe_overlay_support",
+                        lambda bin="ffmpeg": ("/f.ttf", True))
+
+    class FakeStreamer:
+        def __init__(self, target):
+            self.target = target
+            self.last_error = ""
+            self.stopped = 0
+
+        def healthy(self):
+            return True
+
+        def say(self, sentence, mp3=b""):
+            return lowfi.SpeechClip(sentence, mp3)
+
+        def stop(self):
+            self.stopped += 1
+
+    monkeypatch.setattr(lowfi, "LowFiStreamer", FakeStreamer)
+    runtime = _mk_push_runtime(tmp_path)
+    key = "s3cret-77ab99c1"
+
+    ok, detail = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"push": {"server": "rtmp://a.com/live", "key": key,
+                  "demo_feed": False}}))
+    assert ok and "真推流已启动" in detail and key not in detail
+    assert runtime.rtmp == "rtmp://a.com/live/" + key
+    assert runtime.streamer.target == runtime.rtmp
+    assert runtime.demo_feed is False
+
+    with open(runtime.runtime_conf_path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert saved["push"]["key"] == key          # 本机 gitignored 文件允许存明文
+    view = runtime._setup_view()["current"]["push"]
+    assert view["has_key"] and view["key_tail"] == "99c1"
+    assert key not in json.dumps(view)
+
+    # 留空 = 沿用上次保存的密钥
+    ok, detail = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"push": {"server": "rtmp://a.com/live", "key": "",
+                  "demo_feed": True}}))
+    assert ok and runtime.rtmp == "rtmp://a.com/live/" + key
+
+    # 清空服务器 = 关推流；密钥留在本机档里便于快速复播
+    ok, _ = runtime.loop.run_until_complete(runtime._apply_setup(
+        {"push": {"server": "", "key": ""}}))
+    assert ok and runtime.rtmp is None and runtime.streamer is None
+    with open(runtime.runtime_conf_path, encoding="utf-8") as fh:
+        saved2 = json.load(fh)
+    assert saved2["push"]["server"] == "" and saved2["push"]["key"] == key
+
+
+def test_saved_push_conf_autoloads(tmp_path):
+    """runtime.json 的 push 段：零参数重启后恢复为已配置推流态。"""
+    conf = tmp_path / "runtime.json"
+    conf.write_text(json.dumps({
+        "format_id": "chat", "data": None,
+        "push": {"server": "rtmp://d1.bilivideo.com/live",
+                 "key": "kk-42ff", "demo_feed": False}}), encoding="utf-8")
+    runtime = _mk_push_runtime(tmp_path, push_conf=json.loads(
+        conf.read_text(encoding="utf-8"))["push"])
+    assert runtime.rtmp == "rtmp://d1.bilivideo.com/live/kk-42ff"
+    assert runtime.demo_feed is False
+    assert runtime._extra_state()["push"]["target"].endswith("2ff")
+
+
+def test_playback_wait_paces_real_stream(tmp_path):
+    """节奏闸：无推流秒过（演示速度）；有推流时等这句在直播里播完。"""
+    runtime = _mk_push_runtime(tmp_path)
+
+    async def demo_speed():
+        t0 = time.monotonic()
+        await runtime._playback_wait("u1", "s1")
+        assert time.monotonic() - t0 < 0.5
+
+    runtime.loop.run_until_complete(demo_speed())
+
+    clip = SpeechClip("真实的一句话")
+
+    class FakeStreamer:
+        def say(self, sentence, mp3=b""):
+            return clip
+
+    runtime.streamer = FakeStreamer()
+    runtime._clips[("u2", "真实的一句话")] = clip
+
+    async def paced():
+        task = asyncio.ensure_future(
+            runtime._playback_wait("u2", "真实的一句话"))
+        await asyncio.sleep(0.25)
+        assert not task.done(), "句子没播完不得放行下一句"
+        clip.done.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    runtime.loop.run_until_complete(paced())
+    assert ("u2", "真实的一句话") not in runtime._clips
+
+
+def test_pump_clears_queue_without_streamer(tmp_path):
+    runtime = _mk_push_runtime(tmp_path)
+    runtime._speech_q.append(("u1", "句子"))
+    runtime.loop.run_until_complete(runtime._pump_stream())
+    assert runtime._speech_q == [], "无推流时话术队列不积压"
+
+
+def test_demo_feed_off_publishes_nothing(tmp_path):
+    """关闭模拟后不再伪造弹幕/礼物/指标——真实直播只播真实数据。"""
+    runtime = _mk_push_runtime(tmp_path)
+    published = []
+    runtime.brain.bus.publish = published.append
+    runtime.demo_feed = False
+    runtime.loop.run_until_complete(runtime._feed())
+    assert published == []
+    runtime.demo_feed = True
+    runtime._last_danmu = runtime._last_gift = runtime._last_metric = 0.0
+    runtime.loop.run_until_complete(runtime._feed())
+    assert published, "演示模式应照常生成事件"
 
 
 def test_saved_api_key_survives_disabled_restart(tmp_path):

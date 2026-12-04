@@ -193,3 +193,14 @@ def test_hallucinated_digits_never_spoken():
     joined = "".join(task.sentences)
     assert "199" not in joined
     assert task.track == "fallback"   # 两次校验失败 -> 兜底
+
+
+def test_fallback_skips_online_template_when_unknown():
+    """真实数据模式下在线数未知（0）：不得对真观众播「现在 0 位宝宝在线」。"""
+    speaker = FallbackSpeaker()
+    for _ in range(12):
+        text = speaker.next("精华", 0, StrategyStub()).sentences[0]
+        assert "宝宝在线" not in text
+    # 有真实在线数时模板池恢复完整：一个乱序周期内必出现在线模板
+    assert any("位宝宝在线" in speaker.next("精华", 5, StrategyStub()).sentences[0]
+               for _ in range(8))

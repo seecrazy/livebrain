@@ -150,12 +150,21 @@
       <input id="su-llm-key" type="password" placeholder="API Key（仅保存在本机）">
     </div>
     <div class="field">
-      <label for="su-rtmp">真推流地址（选填，需本机 ffmpeg）</label>
-      <input id="su-rtmp" placeholder="rtmp://… 或本地 .flv 文件路径">
+      <label for="su-push-server">B 站开播 · 服务器地址（RTMP，选填）</label>
+      <input id="su-push-server" placeholder="rtmp://…（B 站直播中心「开始直播」生成）" spellcheck="false" autocomplete="off">
+      <label for="su-push-key">串流密钥（推流码）</label>
+      <input id="su-push-key" type="password" placeholder="推流码（仅保存在本机）" autocomplete="new-password">
+      <label class="check">
+        <input type="checkbox" id="su-demo-feed" checked>
+        模拟弹幕与在线数据（彩排/演示用；正式开播建议关闭，等待真实数据源）
+      </label>
+      <div class="hint">两项都填即开始真推流（画面自动叠加 AI 标识与字幕，需本机完整版 ffmpeg）；密钥留空 = 保持上次保存</div>
     </div>
-    <button class="btn primary big" id="su-apply" onclick="applySetup()">应用并重启编排</button>
-    <div class="hint err" id="su-err" hidden></div>
-    <div class="hint">应用失败不影响正在运行的直播；配置保存在本机 config/runtime.json，下次启动自动恢复</div>
+    <div class="drawer-foot">
+      <button class="btn primary big" id="su-apply" onclick="applySetup()">应用并重启编排</button>
+      <div class="hint err" id="su-err" hidden></div>
+      <div class="hint">应用失败不影响正在运行的直播；配置保存在本机 config/runtime.json，下次启动自动恢复</div>
+    </div>
   </aside>
 
   <script src="/app.js"></script>

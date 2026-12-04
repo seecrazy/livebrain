@@ -11,7 +11,7 @@
 审计条目（全文/轨道/来源/是否被打断/帧区间哈希）。
 """
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from ..decision.types import SpeechTask
 from ..events import LiveEvent
@@ -43,7 +43,9 @@ class StreamingPipeline:
     def __init__(self, tts: TTSProvider, renderer: RendererProvider,
                  compliance: ComplianceOverlay, clock, audit, room_id: str,
                  platform=None,
-                 speech_sink: Optional[Callable[[str, str], None]] = None) -> None:
+                 speech_sink: Optional[Callable[[str, str], None]] = None,
+                 playback_wait: Optional[Callable[
+                     [str, str], Awaitable[None]]] = None) -> None:
         self.tts = tts
         self.renderer = renderer
         self.compliance = compliance
@@ -52,6 +54,9 @@ class StreamingPipeline:
         self.room_id = room_id
         self.platform = platform
         self.speech_sink = speech_sink
+        # 真实推流的节奏闸（可选）：每句出完帧后等它"在直播里播完"再出下一句。
+        # 不传 = 模拟渲染器瞬间出帧（演示/测试速度）。
+        self.playback_wait = playback_wait
         # 观测日志（测试与 demo 断言用）
         self.log: List[Dict[str, Any]] = []
         self.busy = False
@@ -168,6 +173,8 @@ class StreamingPipeline:
                     checkpoint = self._record_frame(frame)
                     if checkpoint:
                         checkpoints.append(checkpoint)
+                if self.playback_wait is not None:
+                    await self.playback_wait(utterance_id, sentence)
                 spoken = index + 1
                 await self.clock.sleep(0.01)   # 句间让出控制点，模拟帧时间
 

@@ -21,6 +21,10 @@ _POOL: List[str] = [
     "有宝宝问效果，我不敢乱说，{product_name} 的成分和用法详情页都有，看完再拍不亏～",
 ]
 
+# 含 {online} 的模板：真实数据模式下在线数未知（0）时跳过——
+# 对真观众播「现在 0 位宝宝在线」是伪造数据，宁可少一句
+_ONLINE_TEMPLATES = frozenset(i for i, t in enumerate(_POOL) if "{online}" in t)
+
 
 class FallbackSpeaker:
     def __init__(self) -> None:
@@ -28,9 +32,13 @@ class FallbackSpeaker:
         self._pos = 0
         self._recent: List[int] = []
 
-    def _next_index(self) -> int:
-        if not self._order:
-            self._order = list(range(len(_POOL)))
+    def _next_index(self, exclude: frozenset) -> int:
+        eligible = [i for i in range(len(_POOL)) if i not in exclude]
+        if not eligible:                              # 理论不可达：仅 1 个 online 模板
+            eligible = list(range(len(_POOL)))
+        # 池过滤条件变了（online 从未知变为有值等）：重建乱序，防止旧轮播序泄漏
+        if not self._order or set(self._order) != set(eligible):
+            self._order = eligible
             random.shuffle(self._order)
             self._pos = 0
         index = self._order[self._pos]
@@ -42,9 +50,11 @@ class FallbackSpeaker:
     def next(self, product_name: str, online: int, strategy: StageStrategy,
              origin: str = "", clock=None,
              facts: Optional[Dict[str, str]] = None) -> SpeechTask:
+        exclude = _ONLINE_TEMPLATES if not online or int(online) <= 0 \
+            else frozenset()
         # 避免与最近 2 次重复
         for _ in range(4):
-            index = self._next_index()
+            index = self._next_index(exclude)
             if index not in self._recent:
                 break
         self._recent.append(index)

@@ -8,7 +8,7 @@
   三道过滤（品类宣称引擎）-> 话术原子展开+承诺扫描 -> 人设装饰 -> 等待播报。
 """
 import asyncio
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from .bus import PriorityEventQueue
 from .config import Settings
@@ -67,6 +67,8 @@ class LiveBrain:
                  settings: Optional[Settings] = None,
                  audit_path: Optional[str] = None,
                  speech_sink: Optional[Callable[[str, str], None]] = None,
+                 playback_wait: Optional[Callable[
+                     [str, str], Awaitable[None]]] = None,
                  llm_script: Optional[Dict[str, str]] = None,
                  llm_latency_s: float = 0.0,
                  room_id: str = "room-001",
@@ -92,7 +94,8 @@ class LiveBrain:
         self.pipeline = StreamingPipeline(
             tts=MockTTS("mock_tts"), renderer=MockRenderer("mock_renderer"),
             compliance=self.compliance, clock=self.clock, audit=self.audit,
-            room_id=room_id, platform=self.platform, speech_sink=speech_sink)
+            room_id=room_id, platform=self.platform, speech_sink=speech_sink,
+            playback_wait=playback_wait)
 
         # 决策层
         self.format = create_format(format_id)     # 直播场景包（V4.4）
