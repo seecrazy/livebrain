@@ -50,6 +50,8 @@ body {
 .chip.mode-human { color: var(--orange); border-color: #78350f; animation: pulse 1.2s infinite; }
 /* 推流异常用静态红（metric 区每 800ms 重渲，带动画会频闪） */
 .chip.rtmp-dead { color: var(--danger); border-color: #7f1d1d; }
+/* 真实 LLM 熔断已回落：琥珀警示（值守需要知道当前不是原配模型） */
+.chip.llm-degraded { color: var(--warn); border-color: #78350f; }
 .audit { font-family: var(--mono); font-size: 12px; color: var(--green); }
 .audit.bad { color: var(--red); }
 
@@ -142,7 +144,10 @@ body {
   background: #1e3a5f; border-color: #2f5a8f; color: #cfe3ff; font-weight: 700;
 }
 .btn.primary:hover:not(:disabled) { background: #24466f; border-color: #3b82f6; }
-.btn.big { padding: 14px 20px; font-size: 15px; flex: 1; }
+/* flex:1 只用于 ops-row 横排（接管/交回并排）；抽屉是纵向容器，
+   不加 flex 防止按钮纵向拉成 200px+ 的巨条 */
+.btn.big { padding: 14px 20px; font-size: 15px; }
+.ops-row .btn.big { flex: 1; }
 .btn.sm { padding: 6px 12px; font-size: 12px; }   /* 触屏目标 ≥28px */
 .ops-row { display: flex; gap: 10px; margin-bottom: 12px; }
 .ops-group { display: flex; align-items: center; gap: 8px; margin: 7px 0; flex-wrap: wrap; }
@@ -235,7 +240,12 @@ footer {
 .drawer-close:hover { color: var(--text); background: var(--card2); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > label { font-size: 12px; color: var(--dim); }
-.field label.check { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 13px; }
+/* checkbox 整行自己成行：固定宽度的 label 规则不适用于 check 行 */
+.field label.check {
+  display: flex; gap: 8px; align-items: center; color: var(--text);
+  font-size: 13px; width: auto; flex-wrap: nowrap; white-space: normal;
+}
+.field label.check input[type="checkbox"] { width: auto; flex: 0 0 auto; margin: 0; }
 .field input, .field select, .field textarea {
   background: var(--card2); border: 1px solid var(--line); border-radius: 8px;
   color: var(--text); font: 12.5px/1.5 inherit; padding: 8px 10px;
@@ -245,8 +255,31 @@ footer {
 .field input:focus, .field select:focus, .field textarea:focus {
   border-color: var(--blue);
 }
-.hint { font-size: 11.5px; color: var(--dim); }
+.hint { font-size: 12px; color: var(--dim); line-height: 1.5; }
 .hint.err { color: #fca5a5; }
+/* 结构化内容编辑：一行一条（曲目/话题/段子），运营无需懂 JSON */
+.chip-editor {
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--card2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px; max-height: 220px; overflow-y: auto;
+}
+.chip-row { display: flex; gap: 6px; align-items: center; }
+.chip-row .row-kind {
+  flex: 0 0 auto; font-family: var(--mono); font-size: 11px;
+  color: var(--dim); border: 1px solid var(--line); border-radius: 4px;
+  padding: 1px 6px; white-space: nowrap;
+}
+.chip-row input { flex: 1; min-width: 0; }
+.chip-row .row-del {
+  flex: 0 0 auto; background: none; border: none; color: var(--dim);
+  cursor: pointer; font-size: 13px; padding: 2px 6px; border-radius: 4px;
+}
+.chip-row .row-del:hover { color: var(--danger); background: var(--card); }
+.chip-add {
+  background: none; border: 1px dashed var(--line); color: var(--dim);
+  border-radius: 6px; padding: 5px; cursor: pointer; font-size: 12px;
+}
+.chip-add:hover { color: var(--text); border-color: var(--blue); }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
 @keyframes slidein-right { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 

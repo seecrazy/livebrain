@@ -125,10 +125,20 @@
       <div class="hint" id="su-format-desc"></div>
     </div>
     <div class="field">
-      <label for="su-data">直播内容（JSON · 选填，不填用内置演示 / AI 原创）</label>
-      <textarea id="su-data" rows="10" spellcheck="false"></textarea>
-      <div class="hint err" id="su-data-err" hidden></div>
-      <div class="hint">模板随场景切换；唱歌场景的 whitelist 是唯一必填项（版权曲库 AI 不能代授权）</div>
+      <label id="su-chips-label">直播内容 <span class="legend" id="su-chips-hint"></span></label>
+      <div class="chip-editor" id="su-chips"></div>
+      <div class="hint" id="su-chips-tip"></div>
+    </div>
+    <div class="field">
+      <label class="check">
+        <input type="checkbox" id="su-advanced">
+        高级：直接编辑 JSON（含商品库 / 知识库 / 对词本，多场景内容）
+      </label>
+      <div id="su-advanced-body" hidden>
+        <textarea id="su-data" rows="10" spellcheck="false"></textarea>
+        <div class="hint err" id="su-data-err" hidden></div>
+      </div>
+      <div class="hint">Ctrl+Enter 直接应用；模板随场景切换。唱歌场景建议填已授权曲目（版权曲库 AI 不能代授权）；不填时用内置演示曲库兜底</div>
     </div>
     <div class="field">
       <label class="check">

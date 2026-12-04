@@ -12,6 +12,7 @@
 import asyncio
 import json
 import os
+import sys
 import threading
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -142,6 +143,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not callable(getattr(self.hub, "request_setup", None)):
                 self._send_json({"error": "setup_unavailable"}, 501)
                 return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "bad_request"}, 400)
+                return
             ok, detail = self.hub.request_setup(payload)
             self._send_json({"ok": ok, "detail": detail},
                             200 if ok else 400)
@@ -157,8 +161,23 @@ def serve(hub: ConsoleHub, host: str = "127.0.0.1",
     """启动 HTTP 服务（阻塞前先绑定端口以便测试取实际端口）。
 
     token 非空时 /api/* 需带 X-LiveBrain-Token 头或 ?token= 查询参数。
+    Windows 下 SO_REUSEADDR 语义允许双进程绑同端口（token 文件互相覆盖
+    造成脑裂），改用 SO_EXCLUSIVEADDRUSE：占用即报错退出。
     """
+    server_cls = ThreadingHTTPServer
+    if sys.platform == "win32":
+        import socket
+
+        class _ExclusiveServer(ThreadingHTTPServer):
+            allow_reuse_address = False
+
+            def server_bind(self):
+                self.socket.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                super().server_bind()
+
+        server_cls = _ExclusiveServer
     handler = type("BoundHandler", (_Handler,), {"hub": hub, "token": token})
-    server = ThreadingHTTPServer((host, port), handler)
+    server = server_cls((host, port), handler)
     server.daemon_threads = daemon
     return server

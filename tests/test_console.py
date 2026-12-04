@@ -232,7 +232,7 @@ def test_setup_view_apply_and_persist(tmp_path):
 
 
 def test_setup_llm_key_masked_and_kept(tmp_path):
-    """api_key：GET 永不明文回显；留空重应用时保持上次值。"""
+    """api_key：GET 永不明文回显；留空重应用时磁盘与运行链都保持上次值。"""
     harness = _Harness()
     harness.runtime.runtime_conf_path = str(tmp_path / "runtime.json")
     try:
@@ -255,7 +255,7 @@ def test_setup_llm_key_masked_and_kept(tmp_path):
         assert llm["enabled"] and llm["has_key"] is True
         assert "sk-secret" not in json.dumps(view), "密钥必须脱敏"
 
-        # 重应用：api_key 留空 → 保持上次密钥
+        # 重应用：api_key 留空 → 磁盘与活动 provider 都保持上次密钥
         status, resp = _http("POST", harness.base + "/api/setup", {
             "format_id": "chat", "data": None,
             "llm": {"enabled": True, "base_url": "https://example/v3",
@@ -264,6 +264,146 @@ def test_setup_llm_key_masked_and_kept(tmp_path):
         assert status == 200 and resp["ok"]
         with open(harness.runtime.runtime_conf_path, encoding="utf-8") as fh:
             saved = json.load(fh)
-        assert saved["llm"]["api_key"] == "sk-secret", "留空=保持上次"
+        assert saved["llm"]["api_key"] == "sk-secret", "留空=磁盘保持上次"
+        active = harness.runtime.brain.llm_chain.providers[0]
+        assert getattr(active, "api_key", "") == "sk-secret", \
+            "留空=活动 LLM 链保持上次（否则真实调用静默 401 回落 Mock）"
     finally:
         harness.stop()
+
+
+def test_setup_unchanged_data_resend_is_idempotent(tmp_path):
+    """未改动的用户数据原样重发（前端语义）：只改 LLM 不清直播间内容。"""
+    harness = _Harness()
+    harness.runtime.runtime_conf_path = str(tmp_path / "runtime.json")
+    payload_data = json.dumps({"chat": {"topics": ["自定义话题"]}})
+    try:
+        for _ in range(20):
+            try:
+                _http("GET", harness.base + "/api/state")
+                break
+            except Exception:
+                time.sleep(0.2)
+        status, _ = _http("POST", harness.base + "/api/setup",
+                          {"format_id": "chat", "data": payload_data,
+                           "llm": {"enabled": False}})
+        assert status == 200
+        # 二次应用同一份数据（幂等重发）→ 数据仍在
+        status, resp = _http("POST", harness.base + "/api/setup",
+                             {"format_id": "chat", "data": payload_data,
+                              "llm": {"enabled": False}})
+        assert status == 200 and resp["ok"]
+        _, view = _http("GET", harness.base + "/api/setup")
+        assert view["current"]["data"]["chat"]["topics"] == ["自定义话题"], \
+            "重发相同数据不得清空直播间内容"
+    finally:
+        harness.stop()
+
+
+def test_setup_chip_path_keeps_coexisting_blocks(tmp_path):
+    """多场景块共存契约：服务端按前端提交整体替换 room_data，
+    因此前端 chip 路径必须先合并其他场景块再提交（app.js applySetup
+    的 Object.assign 已做，浏览器实测复验）。
+
+    本测试钉住服务端契约：收到合并后的 payload，两块都必须原样存活。
+    """
+    harness = _Harness()
+    harness.runtime.runtime_conf_path = str(tmp_path / "runtime.json")
+    try:
+        for _ in range(20):
+            try:
+                _http("GET", harness.base + "/api/state")
+                break
+            except Exception:
+                time.sleep(0.2)
+        # 第一步：存 standup 块（电商场景，获得"切换场景后生效"承诺）
+        status, resp = _http("POST", harness.base + "/api/setup", {
+            "format_id": "ecommerce",
+            "data": json.dumps({"standup": {"jokes": [
+                {"id": "j1", "setup": "铺垫", "punch": "包袱"}]}}),
+            "llm": {"enabled": False},
+        })
+        assert status == 200 and "切换场景后生效" in resp["detail"]
+        # 第二步：切到 music。前端 chip 合并后提交的是 music+standup 两块
+        status, resp = _http("POST", harness.base + "/api/setup", {
+            "format_id": "music",
+            "data": json.dumps({
+                "standup": {"jokes": [
+                    {"id": "j1", "setup": "铺垫", "punch": "包袱"}]},
+                "music": {"whitelist": ["共存验证曲"]},
+            }),
+            "llm": {"enabled": False},
+        })
+        assert status == 200 and resp["ok"]
+        # 第三步：两个块都必须存活
+        _, view = _http("GET", harness.base + "/api/setup")
+        data = view["current"]["data"]
+        assert data["music"]["whitelist"] == ["共存验证曲"]
+        assert data["standup"]["jokes"][0]["punch"] == "包袱", \
+            "合并提交后其他场景块必须存活"
+    finally:
+        harness.stop()
+
+
+def test_saved_api_key_survives_disabled_restart(tmp_path):
+    """禁用 LLM 的存量密钥：重启后 _saved_llm_key 仍从磁盘读回。"""
+    conf = tmp_path / "runtime.json"
+    conf.write_text(json.dumps({
+        "format_id": "chat", "data": None, "rtmp": "",
+        "llm": {"enabled": False, "base_url": "", "model": "",
+                "api_key": "sk-keep-me"}}), encoding="utf-8")
+    runtime = ConsoleRuntime(auto_open=False,
+                             runtime_conf_path=str(conf))
+    assert runtime._saved_llm_key == "sk-keep-me", \
+        "密钥基准应与 enabled 无关地从磁盘读回"
+
+
+def test_autoload_bad_data_degrades_not_crashes(tmp_path):
+    """自动恢复的数据结构非法：丢弃内容继续启动（CLI --data 仍快速失败）。"""
+    runtime = ConsoleRuntime(
+        auto_open=False,
+        data_dict={"products": [{"sku": "S1", "name": "坏价格",
+                                 "price": -1}]},
+        runtime_conf_path=str(tmp_path / "runtime.json"))
+    assert runtime.room_data is None, "非法数据应被忽略"
+    assert runtime.brain.format is not None         # 构造完好可继续启动
+
+
+def test_setup_rejects_non_dict_payload(tmp_path):
+    """/api/setup 收到数组/字符串主体：400 而非内部异常文案。"""
+    harness = _Harness()
+    try:
+        for _ in range(20):
+            try:
+                _http("GET", harness.base + "/api/state")
+                break
+            except Exception:
+                time.sleep(0.2)
+        for body in ([1, 2], "hello"):
+            try:
+                _http("POST", harness.base + "/api/setup", body)
+                raise AssertionError("非对象主体应被拒绝：%r" % body)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
+                assert "attribute" not in exc.read().decode("utf-8"), \
+                    "内部异常不得泄进错误文案"
+    finally:
+        harness.stop()
+
+
+import sys  # noqa: E402
+
+
+def test_windows_same_port_double_bind_fails(tmp_path):
+    """Windows 双实例绑同端口必须报错（防 token 文件互相覆盖脑裂）。"""
+    import pytest
+    if sys.platform != "win32":
+        pytest.skip("SO_EXCLUSIVEADDRUSE 仅 Windows")
+    from livebrain.console.server import serve
+    first = serve(None, port=0)
+    threading.Thread(target=first.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(OSError):
+            serve(None, port=first.server_address[1])
+    finally:
+        first.shutdown()

@@ -122,11 +122,20 @@ function syncStream(box, items, buildNode, emptyText) {
   box._keys = incoming;
 }
 
+/* LLM provider 名 → 值守能读懂的来源（机器名不直接上屏） */
+const LLM_LABEL = {
+  mock_llm_primary: "演示模型",
+  mock_llm_backup: "演示模型（备用）",
+  live_llm: "真实大模型",
+};
+function llmLabel(name) { return LLM_LABEL[name] || escapeHtml(name); }
+
 function renderTopbar(s) {
+  const llmSwitched = (s.providers.llm_switches || 0) > 0;
   memo("status-chips", {
     format: s.format_name || s.format, stage: s.stage_name || s.stage,
     persona: s.persona_name, mode: s.mode, sku: s.current_sku,
-    llm: s.providers.llm,
+    llm: s.providers.llm, switched: llmSwitched,
   }, () => {
     $("status-chips").innerHTML = [
       chip(`<b>${escapeHtml(s.format_name || s.format || "电商带货")}</b>`, ""),
@@ -135,7 +144,8 @@ function renderTopbar(s) {
       chip(s.mode === "human" ? "<b>真人在场</b>" : "<b>AI 主播</b>",
            s.mode === "human" ? "mode-human" : "mode-ai"),
       chip(`品 <b>${escapeHtml(s.current_sku)}</b>`, ""),
-      chip(`LLM <b>${escapeHtml(s.providers.llm)}</b>`, ""),
+      chip(`${llmSwitched ? "⚠ " : ""}LLM <b>${llmLabel(s.providers.llm)}</b>`,
+           llmSwitched ? "llm-degraded" : ""),
     ].join("");
   });
   const m = $("metric-chips");
@@ -384,7 +394,8 @@ const FORMAT_DESC = {
   standup: "段子库轮转，被打断的段子回炉重讲",
   crosstalk: "A 逗哏 / B 捧哏对词轮转",
 };
-let setupTpl = "";        // 当前 textarea 里的模板串（未被用户改过时随场景切换）
+let setupOriginal = "";   // 打开抽屉时装进 textarea 的原始串（数据或模板）
+let setupIsTemplate = false;  // 装入的是模板（无用户数据）而非用户数据
 let setupTemplates = {};  // 服务端下发的各场景模板
 
 function setDrawer(open) {
@@ -400,16 +411,127 @@ async function openSetup() {
   setDrawer(true);
   const errBox = $("su-err");
   errBox.hidden = true;
+  $("su-apply").disabled = true;        // 读取失败时不许应用（防空表单清配置）
   try {
     const res = await fetch("/api/setup?token=" + encodeURIComponent(TOKEN),
                             { cache: "no-store" });
     if (!res.ok) throw new Error("setup " + res.status);
     fillSetup(await res.json());
+    $("su-apply").disabled = false;
   } catch (err) {
     errBox.textContent = "配置读取失败（连接异常）";
     errBox.hidden = false;
   }
 }
+
+/* 结构化内容编辑：music/chat/standup 三类高频块每行一条，
+   其余场景/复杂块仍走高级 JSON。chip 区与 JSON 区以 chipsDirty 标记互斥同步。 */
+const CHIP_FIELDS = {
+  music: { block: "music", key: "whitelist", label: "授权曲目",
+           tip: "每行一首已授权曲目（版权曲库 AI 不能代授权）；不填用内置演示曲库兜底" },
+  chat: { block: "chat", key: "topics", label: "聊天话题",
+          tip: "每行一个话题；冷场时自动接续；不填由 AI 抛话题" },
+  standup: { block: "standup", key: "jokes", label: "段子",
+             tip: "每行一个段子（建议「铺垫＝包袱」用＝分隔；不填由 AI 现挂原创）" },
+};
+let chipsDirty = false;         // chip 区有改动：提交以 chip 区为准
+
+function chipsFieldFor(formatId) { return CHIP_FIELDS[formatId] || null; }
+
+/* 从数据对象提取当前场景的行列表；段子做 jokes 的紧凑映射 */
+function extractChipRows(data, field) {
+  const block = data && data[field.block];
+  if (!block || typeof block !== "object") return [];
+  if (field.key === "jokes") {
+    return (Array.isArray(block.jokes) ? block.jokes : []).map((j) =>
+      `${j.setup || ""}＝${j.punch || ""}`);
+  }
+  return Array.isArray(block[field.key]) ? block[field.key].map(String) : [];
+}
+
+function renderChipEditor(rows, field) {
+  const box = $("su-chips");
+  box.innerHTML = "";
+  rows.forEach((value) => box.appendChild(makeChipRow(value, field)));
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "chip-add";
+  add.textContent = "+ 添加一条";
+  add.onclick = () => {
+    box.insertBefore(makeChipRow("", field), add);
+    box.lastChild?.querySelector("input")?.focus();
+    chipsDirty = true;
+  };
+  box.appendChild(add);
+  $("su-chips-label").firstChild.textContent = `${field.label}（选填）`;
+  $("su-chips-hint").textContent = "";
+  $("su-chips-tip").textContent = field.tip;
+}
+
+function makeChipRow(value, field) {
+  const row = document.createElement("div");
+  row.className = "chip-row";
+  const kind = document.createElement("span");
+  kind.className = "row-kind";
+  kind.textContent = field.key === "jokes" ? "段子" : field.key === "topics" ? "话题" : "曲目";
+  const input = document.createElement("input");
+  input.value = value;
+  input.placeholder = field.key === "jokes" ? "铺垫＝包袱" : "";
+  input.addEventListener("input", () => {
+    chipsDirty = true;
+    // 段子缺「＝」分隔：占位提示会讲清当前行为（铺垫包袱同句复用）
+    if (field.key === "jokes" && input.value.trim()
+        && !input.value.includes("＝")) {
+      input.placeholder = "没有「＝」时铺垫包袱用同一句";
+    } else if (field.key === "jokes") {
+      input.placeholder = "铺垫＝包袱";
+    }
+  });
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "row-del";
+  del.textContent = "✕";
+  del.setAttribute("aria-label", "删除这条");
+  del.onclick = () => { row.remove(); chipsDirty = true; };
+  row.append(kind, input, del);
+  return row;
+}
+
+/* chip 行 → 数据块；全空行过滤，空列表 = 无内容（不提交该块） */
+function chipRowsToData(formatId) {
+  const field = chipsFieldFor(formatId);
+  if (!field) return null;
+  const values = [...document.querySelectorAll("#su-chips .chip-row input")]
+    .map((i) => i.value.trim()).filter(Boolean);
+  if (!values.length) return null;
+  if (field.key === "jokes") {
+    const jokes = values.map((v, i) => {
+      const sep = v.indexOf("＝");
+      const setup = sep >= 0 ? v.slice(0, sep).trim() : v.trim();
+      const punch = sep >= 0 ? v.slice(sep + 1).trim() : v.trim();
+      return { id: `custom-${i}`, setup, punch };
+    });
+    return { [field.block]: { jokes } };
+  }
+  return { [field.block]: { [field.key]: values } };
+}
+
+$("su-advanced")?.addEventListener("change", () => {
+  // 切到高级前，把 chip 区改动回写进 JSON
+  if ($("su-advanced").checked && chipsDirty) {
+    const chipData = chipRowsToData($("su-format").value);
+    const base = (() => { try { return JSON.parse($("su-data").value || "{}"); }
+                          catch { return {}; } })();
+    const merged = Object.assign(base, chipData || (() => {
+      const field = chipsFieldFor($("su-format").value);
+      const clone = Object.assign({}, base);
+      if (field) delete clone[field.block];
+      return clone;
+    })());
+    $("su-data").value = JSON.stringify(merged, null, 2);
+  }
+  $("su-advanced-body").hidden = !$("su-advanced").checked;
+});
 
 function fillSetup(view) {
   const cur = view.current || {};
@@ -419,12 +541,28 @@ function fillSetup(view) {
     `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join("");
   sel.value = cur.format_id || "ecommerce";
   $("su-format-desc").textContent = FORMAT_DESC[sel.value] || "";
-  const data = cur.data && Object.keys(cur.data).length
+  const hasData = cur.data && Object.keys(cur.data).length > 0;
+  setupIsTemplate = !hasData;
+  const data = hasData
     ? JSON.stringify(cur.data, null, 2)
     : JSON.stringify(setupTemplates[sel.value] || {}, null, 2);
   const box = $("su-data");
   box.value = data;
-  setupTpl = data;
+  setupOriginal = data;
+  chipsDirty = false;
+  $("su-advanced").checked = false;
+  $("su-advanced-body").hidden = true;
+  const field = chipsFieldFor(sel.value);
+  if (field) {
+    renderChipEditor(extractChipRows(hasData ? cur.data : setupTemplates[sel.value], field), field);
+    $("su-chips").parentElement.hidden = false;
+  } else {
+    // ecommerce/crosstalk：无简单块，chip 区隐藏，引导用高级 JSON
+    $("su-chips").innerHTML = "";
+    $("su-chips-label").firstChild.textContent = "直播内容（选填）";
+    $("su-chips-hint").textContent = "此场景内容较复杂（商品库/对词本），点下方「高级」编辑";
+    $("su-chips-tip").textContent = "";
+  }
   const llm = cur.llm || {};
   $("su-llm-on").checked = !!llm.enabled;
   $("su-llm-url").value = llm.base_url || "";
@@ -438,14 +576,34 @@ $("su-format")?.addEventListener("change", () => {
   const fid = $("su-format").value;
   $("su-format-desc").textContent = FORMAT_DESC[fid] || "";
   const box = $("su-data");
-  if (box.value === setupTpl) {                       // 用户没改过才跟场景换模板
+  // 只有当前显示的是"未被改过的模板"才随场景换模板；
+  // 用户已有数据则原样保留（同一份内容可存多场景块）
+  if (setupIsTemplate && box.value === setupOriginal) {
     const next = JSON.stringify(setupTemplates[fid] || {}, null, 2);
     box.value = next;
-    setupTpl = next;
+    setupOriginal = next;
+  }
+  // chip 区跟场景切换（模板态才联动；用户数据态同步当前场景的块）
+  const field = chipsFieldFor(fid);
+  if (field) {
+    const source = setupIsTemplate ? setupTemplates[fid]
+      : (() => { try { return JSON.parse(box.value || "{}"); } catch { return {}; } })();
+    renderChipEditor(extractChipRows(source, field), field);
+    chipsDirty = setupIsTemplate ? false : chipsDirty;
+  } else {
+    $("su-chips").innerHTML = "";
   }
 });
 $("su-data")?.addEventListener("input", () => {
   $("su-data-err").hidden = true;                     // 一改就把上次的校验错收掉
+});
+/* 抽屉内 Ctrl+Enter 快捷应用（JSON 编辑器内也可用） */
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter"
+      && !$("setup-drawer").hidden && !$("su-apply").disabled) {
+    e.preventDefault();
+    applySetup();
+  }
 });
 
 async function applySetup() {
@@ -453,14 +611,37 @@ async function applySetup() {
   const errBox = $("su-err");
   dataErr.hidden = true;
   errBox.hidden = true;
-  let data = $("su-data").value.trim();
-  if (data && data === setupTpl.trim()) data = "";    // 模板原样未改 = 不提交内容
-  if (data) {
-    try { JSON.parse(data); }
-    catch (err) {
-      dataErr.textContent = "JSON 语法错误：" + err.message;
-      dataErr.hidden = false;
-      return;
+  let data;
+  if (chipsDirty || !$("su-advanced").checked) {
+    // chip 区是权威来源（改动过，或用户根本没开高级）。
+    // 多场景块共存：chip 只写当前场景的简单块，其余块（如电商场景里存着的
+    // standup 段子）必须从原 JSON 合并保留，否则会静默吞掉用户已存内容。
+    const base = (() => { try { return JSON.parse($("su-data").value || "{}"); }
+                          catch { return {}; } })();
+    const chipData = chipRowsToData($("su-format").value);
+    if (chipData) {
+      data = Object.assign(base, chipData);
+    } else {
+      // chip 全空：只去掉当前场景的简单块，其他场景块原样保留
+      const field = chipsFieldFor($("su-format").value);
+      if (field && field.block in base) {
+        delete base[field.block];
+      }
+      data = Object.keys(base).length ? base : null;
+    }
+  } else {
+    data = $("su-data").value.trim();
+    // 未改动的模板 = 不提交内容（用默认）；未改动的用户数据 = 原样重发（幂等，
+    // 只改 LLM/推流时不清空直播间内容）
+    if (setupIsTemplate && data && data === setupOriginal.trim()) data = "";
+    if (data) {
+      try { JSON.parse(data); }
+      catch (err) {
+        dataErr.textContent = "JSON 语法有误（常见：缺引号、多了逗号）——"
+          + err.message.replace(/^Unexpected token /, "在 «» 附近有意外符号 ");
+        dataErr.hidden = false;
+        return;
+      }
     }
   }
   const btn = $("su-apply");

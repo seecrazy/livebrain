@@ -87,23 +87,39 @@ def load_room_dict(brain, data: Any) -> Tuple[int, int]:
     return len(products), len(knowledge)
 
 
-def _load_format_content(brain, data: Dict) -> None:
-    """场景内容块装载：只对当前场景生效；用户内容置最高优先级标记。"""
+def format_content_loaded(brain, data: Dict) -> bool:
+    """当前场景是否实际装载了用户内容块（控制台如实反馈用）。"""
+    try:
+        fmt = brain.format
+        block = data.get(fmt.format_id) if isinstance(data, dict) else None
+        return isinstance(block, dict) and bool(block)
+    except AttributeError:
+        return False
+
+
+def _load_format_content(brain, data: Dict) -> bool:
+    """场景内容块装载：只对当前场景生效；用户内容置最高优先级标记。
+
+    返回当前场景是否实际装载了用户内容块（供控制台如实反馈）。
+    """
     fmt = brain.format
     block = data.get(fmt.format_id)
     if not isinstance(block, dict):
-        return
+        return False
+    loaded = False
 
     if fmt.format_id == "chat":
         topics = [str(t) for t in block.get("topics", []) if str(t).strip()]
         if topics:
             fmt.topics = topics
             fmt._user_content = True
+            loaded = True
     elif fmt.format_id == "music":
         whitelist = [str(s) for s in block.get("whitelist", [])
                      if str(s).strip()]
         if whitelist:
             fmt.whitelist = whitelist          # 授权曲库整体替换（不可 AI 生成）
+            loaded = True
     elif fmt.format_id == "standup":
         jokes = []
         for index, joke in enumerate(block.get("jokes", [])):
@@ -114,6 +130,7 @@ def _load_format_content(brain, data: Dict) -> None:
         if jokes:
             fmt.jokes = jokes
             fmt._user_content = True
+            loaded = True
     elif fmt.format_id == "crosstalk":
         script = []
         for index, beat in enumerate(block.get("script", [])):
@@ -126,6 +143,8 @@ def _load_format_content(brain, data: Dict) -> None:
         if script:
             fmt.script = script
             fmt._user_content = True
+            loaded = True
+    return loaded
 
 
 def _yuan_to_cents(value: Any) -> int:

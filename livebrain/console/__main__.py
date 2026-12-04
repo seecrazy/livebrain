@@ -39,7 +39,7 @@ from ..orchestrator import LiveBrain
 from ..platform.mock_platform import MockPlatform
 from ..mixed.capture import MockHumanCapture
 from ..data import avatar_store as avatar_mod
-from .roomdata import load_room_data, load_room_dict
+from .roomdata import format_content_loaded, load_room_data, load_room_dict
 from .server import ConsoleHub, serve
 
 # 页面配置持久化位置（含 api_key，加入 .gitignore 不入库）
@@ -119,6 +119,17 @@ def _read_data_file(path: str) -> Optional[Dict]:
         return None
 
 
+def _read_saved_api_key(path: str) -> str:
+    """从持久化配置读上次保存的 api_key（与 enabled 无关；失败返回空）。"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        llm = data.get("llm") if isinstance(data, dict) else None
+        return str((llm or {}).get("api_key") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 class ConsoleRuntime:
     def __init__(self, room_id: str = "room-console", port: int = 8765,
                  data_path: str = None, real_llm: bool = False,
@@ -147,15 +158,23 @@ class ConsoleRuntime:
             self.room_data = _read_data_file(data_path)
             print("已加载直播间数据：%d 个商品，%d 条知识" % (n_products, n_docs))
         elif data_dict is not None:
-            n_products, n_docs = load_room_dict(self.brain, data_dict)
-            self.room_data = data_dict
-            print("已加载页面配置的直播间数据：%d 个商品，%d 条知识"
-                  % (n_products, n_docs))
+            try:
+                n_products, n_docs = load_room_dict(self.brain, data_dict)
+                self.room_data = data_dict
+                print("已加载页面配置的直播间数据：%d 个商品，%d 条知识"
+                      % (n_products, n_docs))
+            except ValueError as exc:
+                # 自动恢复的数据损坏：丢弃内容继续启动（CLI --data 仍快速失败）
+                print("警告：恢复的直播间数据校验失败，已忽略（%s）" % exc)
+        self.runtime_conf_path = runtime_conf_path or RUNTIME_CONF
         # 最近一次生效的 LLM 配置（页面/持久化文件/--config 三来源归一）
         self._runtime_llm_conf: Dict = dict(llm_conf) if llm_conf else (
             self.config.get("llm") if isinstance(self.config.get("llm"), dict)
             else {})
-        self._saved_llm_key = str(self._runtime_llm_conf.get("api_key") or "")
+        # 「留空保持不变」的密钥基准：无论 LLM 当前是否启用，都以磁盘存档为准，
+        # 否则禁用→重启→再启用会把已存密钥抹掉
+        self._saved_llm_key = str(self._runtime_llm_conf.get("api_key") or "") \
+            or _read_saved_api_key(self.runtime_conf_path)
         if self.real_llm:
             self._switch_to_real_llm(self._runtime_llm_conf or None)
         self.token = secrets.token_hex(6)            # API 鉴权（P0-4）
@@ -174,7 +193,6 @@ class ConsoleRuntime:
         self._running = True
         self._streamer_restarts = 0
         self._streamer_failed = False
-        self.runtime_conf_path = runtime_conf_path or RUNTIME_CONF
         self._setup_reqs: Deque = deque()            # 页面配置请求（HTTP 线程 → 循环）
         self.hub = ConsoleHub(self.brain, self.loop, extra_state=self._extra_state)
         self.hub.setup_view = self._setup_view       # 页面配置：读当前值
@@ -218,7 +236,9 @@ class ConsoleRuntime:
                 "llm": {"enabled": self.real_llm,
                         "base_url": str(llm.get("base_url", "")),
                         "model": str(llm.get("model", "")),
-                        "has_key": bool(llm.get("api_key"))},
+                        # 与实际生效状态一致：运行链/磁盘存了 key 都算有
+                        "has_key": bool(llm.get("api_key")
+                                        or self._saved_llm_key)},
                 "data": self.room_data,
             },
             "templates": SETUP_TEMPLATES,
@@ -275,14 +295,17 @@ class ConsoleRuntime:
             n_products = n_docs = 0
             if data:
                 n_products, n_docs = load_room_dict(brain, data)
+            llm_key = ""
             if real_llm:
+                # 「留空保持不变」：密钥为空时沿用上次保存的（运行链与磁盘一致）
+                llm_key = str(llm.get("api_key") or "") or self._saved_llm_key
                 brain.llm_chain = CapabilityChain(
                     "llm",
                     [OpenAICompatProvider(
                         name="live_llm",
                         base_url=str(llm.get("base_url", "")),
                         model=str(llm.get("model", "")),
-                        api_key=str(llm.get("api_key") or "") or None),
+                        api_key=llm_key or None),
                      MockLLM("mock_llm_backup")],
                     brain.settings, brain.audit, brain.clock, brain.room_id)
                 brain.mid_agent.chain = brain.llm_chain
@@ -292,40 +315,62 @@ class ConsoleRuntime:
             return False, "配置未应用（当前直播未受影响）：%s" % exc
 
         # ---- 提交点：以下均为轻操作 ----
-        old_format = self.brain.format.format_id
+        old = self.brain
+        old_format = old.format.format_id
+        self._cancel_pending_tasks(old)            # 旧 brain 在飞任务不再入队
         self.brain, self.platform, self.avatars = brain, platform, avatars
         self.hub.brain = brain
         self.format_id = format_id
         self.room_data = data
         self.real_llm = real_llm
         self._runtime_llm_conf = dict(llm)
+        if llm_key:
+            self._saved_llm_key = llm_key
         self._stock_ratio = 0.62 if format_id == "ecommerce" else 1.0
         self._speech_q.clear()
         if self.streamer is not None:
-            self.streamer.stop()
+            await self.loop.run_in_executor(None, self.streamer.stop)
             self.streamer = None
-            self._streamer_restarts = 0
-            self._streamer_failed = False
         self.rtmp = rtmp
         if rtmp:
             from ..streaming.lowfi import LowFiStreamer
             try:
-                self.streamer = LowFiStreamer(rtmp)
+                # ffmpeg 探测/停进程可能秒级：放线程池防心跳超时与假超时
+                self.streamer = await self.loop.run_in_executor(
+                    None, lambda: LowFiStreamer(rtmp))
             except Exception as exc:
                 self.rtmp = None
                 self._persist_setup()
                 return True, "已应用，但推流启动失败已停用：%s" % exc
+            self._streamer_restarts = 0             # 新推流恢复完整重启额度
+            self._streamer_failed = False
         self._persist_setup()
         detail = ("场景已切换为 %s" % brain.format.display_name
                   if format_id != old_format else "配置已应用")
         if n_products or n_docs:
             detail += "，内容 %d 商品 / %d 知识" % (n_products, n_docs)
         elif data:
-            detail += "，场景内容已装载"
+            # 按当前场景是否真的装载了内容块如实反馈（同一份文件可存多场景块）
+            if format_content_loaded(brain, data):
+                detail += "，场景内容已装载"
+            else:
+                detail += "，内容已保存（%s 场景无对应内容块，切换场景后生效）" \
+                          % brain.format.display_name
         if real_llm:
             detail += "，真实 LLM 已接入（失败自动回落）"
         print("页面配置已应用：%s" % detail)
         return True, detail
+
+    @staticmethod
+    def _cancel_pending_tasks(brain) -> None:
+        """热换脑前取消旧 brain 的在飞任务（防旧场景话术漏进新推流 /
+        旧生成任务空转打真实 LLM）。"""
+        for task in ([brain._speak_task] if brain._speak_task else []) \
+                + list(getattr(brain, "_gen_tasks", [])):
+            try:
+                task.cancel()
+            except Exception:
+                pass
 
     def _persist_setup(self) -> None:
         """配置落地 config/runtime.json；下次零参数启动自动恢复。"""
@@ -346,8 +391,11 @@ class ConsoleRuntime:
         }
         try:
             os.makedirs(os.path.dirname(self.runtime_conf_path), exist_ok=True)
-            with open(self.runtime_conf_path, "w", encoding="utf-8") as fh:
+            # 临时文件 + 原子替换：写一半崩溃不留半截配置
+            tmp_path = self.runtime_conf_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
                 json.dump(saved, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, self.runtime_conf_path)
         except OSError as exc:
             print("警告：页面配置保存失败（%s）" % exc)
 
@@ -565,10 +613,10 @@ def main() -> None:
                         help="配置 JSON（Settings 字段 + llm 段），示例 config.example.json")
     parser.add_argument("--rtmp", default=None,
                         help="低配真推流：RTMP 地址或本地 .flv 文件（需 ffmpeg）")
-    parser.add_argument("--format", dest="format_id", default="ecommerce",
+    parser.add_argument("--format", dest="format_id", default=None,
                         choices=["ecommerce", "chat", "music", "standup",
                                  "crosstalk"],
-                        help="直播场景：电商带货/聊天陪伴/唱歌演艺/单口相声·脱口秀/多人相声")
+                        help="直播场景：电商带货/聊天陪伴/唱歌演艺/单口相声·脱口秀/多人相声（显式指定时优先于页面保存的配置）")
     parser.add_argument("--data", default=None,
                         help="直播间数据 JSON（商品/知识库/场景内容），示例 config/room.example.json")
     parser.add_argument("--no-open", action="store_true",
@@ -578,10 +626,11 @@ def main() -> None:
     parser.add_argument("--creative", action="store_true",
                         help="场景内容由 AI 原创（段子/话题/对词），用户 --data 内容优先，失败回落内置")
     args = parser.parse_args()
-    # 零参数快速启动：无显式 CLI 配置时，自动恢复上次页面配置
+    # 零参数快速启动：无显式 CLI 配置时，自动恢复上次页面配置；
+    # 显式 CLI 参数（--data/--real-llm/--config/--rtmp/--format）优先
     saved: Dict = {}
-    explicit = bool(args.data or args.real_llm or args.config) \
-        or args.format_id != "ecommerce"
+    explicit = bool(args.data or args.real_llm or args.config or args.rtmp
+                    or args.format_id)
     if not explicit and os.path.exists(RUNTIME_CONF):
         try:
             with open(RUNTIME_CONF, encoding="utf-8") as fh:
@@ -594,7 +643,7 @@ def main() -> None:
                          else ""))
         except (OSError, ValueError) as exc:
             print("警告：页面配置恢复失败，使用默认配置（%s）" % exc)
-    format_id = saved.get("format_id") or args.format_id
+    format_id = args.format_id or saved.get("format_id") or "ecommerce"
     try:
         create_format(str(format_id))
     except ValueError:
@@ -604,7 +653,7 @@ def main() -> None:
     ConsoleRuntime(room_id=args.room, port=args.port, data_path=args.data,
                    real_llm=args.real_llm, format_id=str(format_id),
                    creative=args.creative, config_path=args.config,
-                   rtmp=saved.get("rtmp") or args.rtmp,
+                   rtmp=args.rtmp or saved.get("rtmp"),
                    auto_open=not args.no_open,
                    data_dict=saved.get("data")
                    if isinstance(saved.get("data"), dict) else None,
