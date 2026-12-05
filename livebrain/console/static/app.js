@@ -298,7 +298,14 @@ function humanizeAlert(raw) {
   m = s.match(/^HUMAN_TAKEOVER:(.+)$/);
   if (m) return `人工接管（${m[1]}）`;
   m = s.match(/^STREAM_ERROR:(.+)$/);
-  if (m) return `推流异常（${m[1]}）`;
+  if (m) {
+    // ffmpeg 错误码翻人话（原文保留细节，运营先看懂第一句）
+    let detail = m[1];
+    detail = detail.replace(/Error number -138 occurred/g, "连接被拒——推流服务器没启动，或地址/端口不对");
+    detail = detail.replace(/Connection timed out|Error number -110 occurred/g, "连接超时——网络不通或服务器无响应");
+    detail = detail.replace(/403 Forbidden|Forbidden/g, "服务器拒绝（密钥无效或已被占用）");
+    return `推流异常（${detail}）。恢复服务器后在设置里重新应用即可复播`;
+  }
   m = s.match(/^BILI_DANMU_DOWN:(.*)$/);
   if (m) return `B 站弹幕连接断开${m[1] ? `（${m[1]}）` : ""}，自动重连中`;
   m = s.match(/^BILI_STOP_LIVE:/);
