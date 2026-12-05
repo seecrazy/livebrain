@@ -95,13 +95,14 @@ def test_audit_batched_flush():
 
 
 # ------------------------------------------------ 推流看护
-def test_streamer_watchdog_restart_and_disable():
+def _watchdog_fakes():
     from livebrain.console.__main__ import ConsoleRuntime
 
     class FakeStreamer:
         def __init__(self):
             self.dead = False
             self.stopped = 0
+            self.last_error = ""
 
         def healthy(self):
             return not self.dead
@@ -116,36 +117,63 @@ def test_streamer_watchdog_restart_and_disable():
     fake = FakeStreamer()
     runtime.streamer = fake
     runtime.rtmp = "/tmp/x.flv"
-
-    import livebrain.console.__main__ as m
-    original_ctor = m.LowFiStreamer if hasattr(m, "LowFiStreamer") else None
     restarts = []
 
     def fake_ctor(target):
         restarts.append(target)
-        new_one = FakeStreamer()
-        return new_one
+        return FakeStreamer()
 
-    # _watch_streamer 里局部 import LowFiStreamer —— monkeypatch 模块级符号
     import livebrain.streaming.lowfi as lowfi_mod
     original_lowfi = lowfi_mod.LowFiStreamer
     lowfi_mod.LowFiStreamer = fake_ctor
+    return runtime, fake, restarts, lowfi_mod, original_lowfi
+
+
+def test_streamer_watchdog_never_gives_up_and_recovers(monkeypatch):
+    """中转链路（直播姬第三方模式等）状态会切走：崩溃必须一直重试，恢复即告警。
+
+    2026-12-05 实测教训：限 2 次停用会把用户锁死在"手动重新应用"上。
+    """
+    import livebrain.console.__main__ as m
+    monkeypatch.setattr(m, "_RESTART_BACKOFF_BASE", 0.0)
+    monkeypatch.setattr(m, "_RESTART_BACKOFF_CAP", 0.0)
+    runtime, fake, restarts, lowfi_mod, original = _watchdog_fakes()
     try:
         runtime._watch_streamer()               # 健康：不动
         assert runtime.streamer is fake and fake.stopped == 0
-        fake.dead = True
-        runtime._watch_streamer()               # 第一次崩：重启
-        assert len(restarts) == 1 and runtime._streamer_restarts == 1
-        runtime.streamer.dead = True
-        runtime._watch_streamer()               # 第二次崩：重启
-        assert runtime._streamer_restarts == 2
-        runtime.streamer.dead = True
-        runtime._watch_streamer()               # 第三次崩：停用保画面
-        assert runtime.streamer is None and runtime._streamer_failed
+        for i in range(3):                      # 连崩三次：每次都重启，不停用
+            runtime.streamer.dead = True
+            runtime._watch_streamer()
+            assert runtime._streamer_restarts == i + 1
+            assert runtime.streamer is not None, "第 %d 次崩溃后不得停用" % (i + 1)
+        assert len(restarts) == 3
+        # 一轮故障只告警一次（不刷屏），且带"自动重连"语义
+        errs = [a for a in runtime.brain.alerts if a.startswith("STREAM_ERROR:")]
+        assert len(errs) == 1 and "自动重连" in errs[0]
         push = runtime._extra_state()["push"]
-        # on=仍配置着推流地址（页面持续显示 ✗ 提醒），status=当前无进程
-        assert push["status"] == "off" and push["on"] is True
-        # 停用要上屏告警（含 stderr 原因，运营在页面能看到）
-        assert any(a.startswith("STREAM_ERROR:") for a in runtime.brain.alerts)
+        assert push["on"] is True and push["status"] == "alive"
+        runtime._watch_streamer()               # 重启出来的实例健康：恢复
+        assert runtime._streamer_restarts == 0 and not runtime._streamer_failed
+        assert any(a.startswith("STREAM_RECOVERED:")
+                   for a in runtime.brain.alerts)
     finally:
-        lowfi_mod.LowFiStreamer = original_lowfi
+        lowfi_mod.LowFiStreamer = original
+
+
+def test_streamer_watchdog_backoff_defers_retry(monkeypatch):
+    """退避：连续崩溃时按指数间隔重试，退避窗口内不重启。"""
+    import livebrain.console.__main__ as m
+    monkeypatch.setattr(m, "_RESTART_BACKOFF_BASE", 5.0)
+    monkeypatch.setattr(m, "_RESTART_BACKOFF_CAP", 5.0)
+    runtime, fake, restarts, lowfi_mod, original = _watchdog_fakes()
+    try:
+        runtime.streamer.dead = True
+        runtime._watch_streamer()               # 首崩：立即重启，下次退避 5s
+        assert len(restarts) == 1
+        runtime.streamer.dead = True
+        runtime._watch_streamer()               # 退避窗口内：不重启
+        assert len(restarts) == 1 and runtime.streamer is not None
+        assert runtime._next_restart_at > 0
+    finally:
+        lowfi_mod.LowFiStreamer = original
+

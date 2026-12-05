@@ -81,7 +81,7 @@
 
 | 指标 | 当前值 | 趋势 |
 |---|---|---|
-| 测试用例 | **197 全绿**（含真机 ffmpeg FLV 冒烟首次实跑通过） | … → 弹幕接入批 193 → 实测修复批 +4 |
+| 测试用例 | **198 全绿**（含真机 ffmpeg FLV 冒烟首次实跑通过） | … → 实测修复批 197 → 直播姬链路批 +1 |
 | 测试覆盖场景 | 注入/填槽/规则/原子/过滤/审计链/管线打断/降级/场控/人设/聚合/接管/回放/红队集/Provider/filler/端到端/混播/形象资产/控制台 HTTP/推流时间线与门禁/弹幕协议与假传输层 | — |
 | 外部依赖（运行时） | **0**（纯标准库；edge-tts 可选） | 保持 |
 | Python 兼容 | 3.9+ ｜ Mac 壳需 swiftc（Xcode CLT） | — |
@@ -91,7 +91,7 @@
 回归命令：
 
 ```bash
-python3 -m pytest tests/ -q          # 197 用例
+python3 -m pytest tests/ -q          # 198 用例
 python3 -m livebrain.console         # 网页运营控制台（127.0.0.1:8765）
 mac/run.sh                           # Mac 原生应用（自动拉起服务）
 python3 tools/replay.py record --out /tmp/s.jsonl && python3 tools/replay.py check --in /tmp/s.jsonl
@@ -138,5 +138,7 @@ python3 demo/run_demo.py             # 全场景演示
 | 2026-12-05 | （本批·弹幕接入 V4.7） | **B 站实时弹幕进编排器**（阶段1 同日续批）：①`livebrain/platform/bilibili.py` 纯标准库 WebSocket 客户端——RFC6455 客户端最小集（掩码帧/握手，echo.websocket.org 实测往返）+ B 站 16B 大端包头协议（鉴权 op8 protover2 / 30s 心跳 / ver2 zlib 批量摊平）+ 事件归一化（DANMU_MSG/SEND_GIFT/ONLINE_RANK_COUNT/WATCHED_CHANGE/STOP_LIVE）；链路 room_init 短号换真实号 → getDanmuInfo（-352 风控回落旧版 getConf）→ wss 鉴权 → 心跳收包，断线 1/2/5/10/30s 退避重连。②控制台接线：独立读线程 `on_event` 入队 → 事件循环每 tick 批量排空（≤50）转 danmu_event/GIFT/指标；**真实在线数 5s 节流透传、库存比不伪造衰减**；源在线自动顶替模拟数据（chip 如实标注"实时/模拟"），断线回落模拟；下播/掉线（在线过又掉）告警上屏且不刷屏。③页面「弹幕接入」区：房间号（数字校验）+ 可选登录 Cookie（脱敏/留空保持），持久化 runtime.json `danmu` 段。测试 180→193（帧编解码/包解析/zlib 批量/归一化/假传输层全链路会话/重连退避/应用生命周期/排空转事件/模拟让位/恢复属性）。⚠诚实边界：线上连通性未验证（本机出口 IP 被 B 站风控，握手后即断；实机浏览器冒烟确认 room_init/getConf 通、重连计数正常递增），首连以用户网络为准，被风控填 Cookie |
 
 | 2026-12-05 | （本批·实测修复） | 用户装 ffmpeg 实跑首播暴露 4 个真问题，全闭环：①**P0 filter 盘符转义**——`C\:` 裸拼在 ffmpeg 9.1 于冒号截断（`No option name near '/Windows/…'`），ffmpeg 拿到首个音频即崩 → 用户侧推流 dead；实测三变体后定为**单引号包裹 + `\:`**，真机 FLV 冒烟首次通过（此前本机无 ffmpeg 一直跳过，属"未真跑过的代码"教训）。②**P0 edge-tts 无超时挂死事件循环**——用户实测心跳停 161s、看护/模拟数据全停；`asyncio.wait_for(20s)` 截断后静音兜底。③P1 `_playing` 覆盖丢 done——连发两句时前一句播完事件永不置位（打断重建/积压场景会卡到死线）；`_play` 覆盖前先放行旧句。④P1 诊断面——`push.error`（ffmpeg stderr 脱敏截断）进 /api/state，chip title 可见；看护告警 detail 同样过 `_mask_secret`（stderr 常带完整推流 URL 含密钥）；playback 死线 300s→90s、看护提到泵前。局域网 RTMP 全链路实测通过（10s+ 推流健康、edge-tts 真音频 62KB、字幕切换、连发 done 置位）。测试 193→197（TTS 挂起有界/死线放行/错误脱敏 + 真机冒烟从 skip 转 pass） |
+
+| 2026-12-05 | （本批·直播姬链路） | 用户实测约束：**B 站网页开播必须指定客户端，独立推流地址拿不到**——livehime「第三方推流」本机代理（rtmp://192.168.1.68:1935/livehime，密钥即路径）是唯一路径，但其收流窗口随状态切换开关、连接被反复重置（-10054）。看护策略从「崩 2 次停用」改为**指数退避自动重连、永不放弃**（1×→2×→…封顶 30s，一轮故障只告警一次，恢复发 STREAM_RECOVERED）；告警文案改为"将自动重连，把收流端开好即可"；ffmpeg 错误码翻人话（-138 连接被拒/超时/403 各给可执行提示，15c2084）。测试 197→198（永不放弃+恢复告警+退避窗口两用例替换旧停用语义）。 | 
 
 > **ABoost 收尾注记（2026-12-04）**：V4.5 页面配置批次的毒舌终审为 **4.0/5.0 放行（P0=0，P1=0）**，四轮隔离评审累计 47 个问题点全部实测闭环；整改已入库 `db81581`。ABoost 状态机的正式 `record_review`/`complete` 登记因当日会话工具调用异常未能写入，本注记即为终审结论的事实记录——后续会话如需补登记，分数与问题清单以本节与 `db81581` commit message 为准。

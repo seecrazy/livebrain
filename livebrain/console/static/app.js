@@ -304,8 +304,10 @@ function humanizeAlert(raw) {
     detail = detail.replace(/Error number -138 occurred/g, "连接被拒——推流服务器没启动，或地址/端口不对");
     detail = detail.replace(/Connection timed out|Error number -110 occurred/g, "连接超时——网络不通或服务器无响应");
     detail = detail.replace(/403 Forbidden|Forbidden/g, "服务器拒绝（密钥无效或已被占用）");
-    return `推流异常（${detail}）。恢复服务器后在设置里重新应用即可复播`;
+    return `推流异常（${detail}）。将自动重连，把收流端（直播姬第三方模式等）开好即可`;
   }
+  m = s.match(/^STREAM_RECOVERED:(.*)$/);
+  if (m) return `✓ ${m[1] || "推流已恢复"}`;
   m = s.match(/^BILI_DANMU_DOWN:(.*)$/);
   if (m) return `B 站弹幕连接断开${m[1] ? `（${m[1]}）` : ""}，自动重连中`;
   m = s.match(/^BILI_STOP_LIVE:/);

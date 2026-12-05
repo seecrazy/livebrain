@@ -51,6 +51,10 @@ from .server import ConsoleHub, serve
 _TTS_TIMEOUT_S = 20.0
 # 节奏闸兜底死线：TTS 超时(20s) + 一句话播放时长上浮，正常路径远够
 _PLAYBACK_DEADLINE_S = 90.0
+# 推流崩溃重连退避（基数、封顶）：中转链路（直播姬第三方模式等）状态
+# 会切来切去，永不放弃、指数退避等对方把收流窗口开回来
+_RESTART_BACKOFF_BASE = 2.0
+_RESTART_BACKOFF_CAP = 30.0
 
 # 页面配置持久化位置（含 api_key，加入 .gitignore 不入库）
 RUNTIME_CONF = os.path.join(
@@ -223,6 +227,7 @@ class ConsoleRuntime:
         self._running = True
         self._streamer_restarts = 0
         self._streamer_failed = False
+        self._next_restart_at = 0.0
         self._setup_reqs: Deque = deque()            # 页面配置请求（HTTP 线程 → 循环）
         self.hub = ConsoleHub(self.brain, self.loop, extra_state=self._extra_state)
         self.hub.setup_view = self._setup_view       # 页面配置：读当前值
@@ -438,6 +443,7 @@ class ConsoleRuntime:
                 return True, "已应用，但推流启动失败已停用：%s" % exc
             self._streamer_restarts = 0             # 新推流恢复完整重启额度
             self._streamer_failed = False
+            self._next_restart_at = 0.0
         self._persist_setup()
         detail = ("场景已切换为 %s" % brain.format.display_name
                   if format_id != old_format else "配置已应用")
@@ -797,9 +803,26 @@ class ConsoleRuntime:
             await asyncio.sleep(0.05)
 
     def _watch_streamer(self) -> None:
-        """ffmpeg 崩溃：告警（含 stderr 原因）+ 自动重启（限 2 次），再崩停用。"""
-        if self.streamer is None or self.streamer.healthy():
+        """ffmpeg 崩溃：指数退避自动重连，**永不放弃**（rtmp 配置还在就一直试）。
+
+        中转链路（B 站直播姬「第三方推流」等）的状态会切来切去，对方一
+        关窗口连接就被重置——限次停用会把用户锁死在"手动重新应用"上。
+        每轮故障只告警一次（含 stderr 原因），恢复时补一条"已恢复"。
+        """
+        if self.streamer is None:
             return
+        if self.streamer.healthy():
+            if self._streamer_restarts and self._streamer_failed:
+                self._streamer_failed = False
+                print("推流已恢复")
+                self.brain.alerts.append("STREAM_RECOVERED:推流已恢复")
+            if self._streamer_restarts:
+                self._streamer_restarts = 0
+                self._next_restart_at = 0.0
+            return
+        now = time.monotonic()
+        if now < self._next_restart_at:
+            return                          # 退避等待中，不重启不刷日志
         detail = self._mask_secret(
             getattr(self.streamer, "last_error", "")).strip()
         try:
@@ -807,22 +830,22 @@ class ConsoleRuntime:
         except Exception:
             pass                              # 看护自身不能被收尾竞态带崩
         self.streamer = None
-        if self._streamer_restarts >= 2:
-            if not self._streamer_failed:
-                self._streamer_failed = True
-                msg = "推流多次崩溃已停用（控制台不受影响）"
-                if detail:
-                    msg += "：%s" % detail
-                print("告警：" + msg)
-                self.brain.alerts.append("STREAM_ERROR:" + msg)
-            return
         self._streamer_restarts += 1
-        print("告警：推流进程退出，自动重启（第 %d 次）%s"
-              % (self._streamer_restarts, "（%s）" % detail if detail else ""))
+        if not self._streamer_failed:
+            self._streamer_failed = True     # 本轮故障的"已告警"标志
+            msg = "推流连接断开，将自动重连"
+            if detail:
+                msg += "：%s" % detail
+            print("告警：" + msg)
+            self.brain.alerts.append("STREAM_ERROR:" + msg)
+        # 退避：1x → 2x → 4x → … 封顶 30s，等对方把收流窗口开回来
+        self._next_restart_at = now + min(
+            _RESTART_BACKOFF_BASE * (2 ** (self._streamer_restarts - 1)),
+            _RESTART_BACKOFF_CAP)
         try:
             self.streamer = self._create_streamer(self.rtmp)
         except Exception as exc:
-            print("推流重启失败：%s" % exc)
+            print("推流重启失败（%s），退避后重试" % exc)
             self.streamer = None
 
     async def _pump_stream(self) -> None:
