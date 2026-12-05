@@ -39,6 +39,7 @@ class FieldController:
         self.peak_online = 0
         self._pending_target: Optional[str] = None
         self._ticks = 0
+        self._warmup_since: Optional[float] = None   # 暖场起始时刻（时间兜底用）
         # 场景包可覆盖策略表（V4.4：同四阶段键，参数与情绪按场景定）
         self._strategies = dict(STRATEGIES)
         if strategies:
@@ -47,11 +48,17 @@ class FieldController:
     def strategy(self) -> StageStrategy:
         return self._strategies[self.stage]
 
-    def _wanted(self, online: int, stock_ratio: float) -> Tuple[str, str]:
+    def _wanted(self, online: int, stock_ratio: float,
+                now_s: Optional[float] = None) -> Tuple[str, str]:
         s = self.settings
         if self.stage == WARMUP:
             if online >= s.warmup_online:
                 return EXPLAIN, "online>=warmup_threshold"
+            # 时间兜底：人数没到但暖场够久也进正题——真实开播冷启动
+            # 0 观众时不能永远暖场（2026-12-05 用户实测卡死在 warmup）
+            if (self._warmup_since is not None and now_s is not None
+                    and now_s - self._warmup_since >= s.warmup_timeout_s):
+                return EXPLAIN, "warmup_timeout_%ds" % int(s.warmup_timeout_s)
             return WARMUP, ""
         if self.stage == EXPLAIN:
             if stock_ratio < s.low_stock_ratio:
@@ -68,11 +75,18 @@ class FieldController:
             return EXPLAIN, "online_recovered"
         return VALLEY, ""
 
-    def update(self, online: int, stock_ratio: float) -> Optional[Tuple[str, str, str]]:
-        """输入一个指标周期，返回 (旧阶段, 新阶段, 原因) 或 None。"""
+    def update(self, online: int, stock_ratio: float,
+               now_s: Optional[float] = None) -> Optional[Tuple[str, str, str]]:
+        """输入一个指标周期，返回 (旧阶段, 新阶段, 原因) 或 None。
+
+        now_s 为该指标的墙钟时间（事件 ts）：暖场计时兜底用；不传则
+        仅按人数门槛判断（兼容旧调用/测试）。
+        """
         if online > self.peak_online:
             self.peak_online = online
-        want, reason = self._wanted(online, stock_ratio)
+        if self.stage == WARMUP and self._warmup_since is None                 and now_s is not None:
+            self._warmup_since = now_s
+        want, reason = self._wanted(online, stock_ratio, now_s)
         if want == self.stage:
             self._pending_target = None
             self._ticks = 0
@@ -87,6 +101,8 @@ class FieldController:
             self.stage = want
             self._ticks = 0
             self._pending_target = None
+            if old == WARMUP:
+                self._warmup_since = None
             if old == VALLEY and want == EXPLAIN:
                 self.peak_online = online    # 低谷恢复后重置峰值基准
             return old, want, reason

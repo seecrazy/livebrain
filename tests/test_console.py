@@ -550,11 +550,15 @@ def test_drain_danmu_publishes_real_events(tmp_path):
                                    "gift": "火箭", "count": 2}))
     runtime._danmu_q.put(("online", {"count": 66}))
     runtime._danmu_q.put(("stop_live", {}))
-    runtime._last_danmu_metric = 0.0
     runtime.loop.run_until_complete(runtime._drain_danmu())
     kinds = [e.kind for e in published]
     assert kinds.count("danmu") == 1 and kinds.count("gift") == 1
-    assert "metric" in kinds, "真实在线数要按节流转成指标事件"
+    # 真实在线数经指标心跳上总线（场控状态机的输入，暖场计时靠它推进）
+    runtime.demo_feed = False                 # 心跳只在非演示模式发
+    runtime._last_heartbeat = 0.0
+    runtime._metric_heartbeat()
+    kinds = [e.kind for e in published]
+    assert "metric" in kinds
     metric = [e for e in published if e.kind == "metric"][0]
     assert metric.payload["online"] == 66
     assert metric.payload["stock_ratio"] == pytest.approx(

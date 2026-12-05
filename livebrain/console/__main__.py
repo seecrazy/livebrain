@@ -182,6 +182,7 @@ class ConsoleRuntime:
         self._danmu_q: "queue.Queue" = queue.Queue()   # 读线程 → 事件循环
         self._danmu_online = None                      # 最近一次真实在线数
         self._last_danmu_metric = 0.0
+        self._last_heartbeat = 0.0                     # 指标心跳节流
         self._danmu_was_live = False
         self.auto_open = auto_open
         self.streamer = None
@@ -720,14 +721,25 @@ class ConsoleRuntime:
                 continue
             self.brain.bus.publish(event)
             self._record_event(event)
-        # 真实在线数指标（5s 节流）：库存比不伪造衰减，原样透传
-        if self._danmu_live() and self._danmu_online is not None                 and time.time() - self._last_danmu_metric >= 5:
-            self._last_danmu_metric = time.time()
-            event = metric_event(self.brain.room_id, time.time(),
-                                 self._danmu_online,
-                                 round(self._stock_ratio, 3))
-            self.brain.bus.publish(event)
-            self._record_event(event)
+
+    def _metric_heartbeat(self) -> None:
+        """非演示模式的指标心跳（5s 节流）：场控状态机必须有输入才演进。
+
+        演示模式由 _feed() 发随机游走指标；真实模式下在线数来自弹幕源
+        （未知为 0）、库存比不伪造——暖场计时兜底（warmup_timeout_s 后
+        自动进正题）靠这条心跳推进，真实开播冷启动不再卡死在暖场。
+        """
+        if self.demo_feed:
+            return
+        now = time.time()
+        if now - self._last_heartbeat < 5.0:
+            return
+        self._last_heartbeat = now
+        event = metric_event(self.brain.room_id, now,
+                             self._danmu_online or 0,
+                             round(self._stock_ratio, 3))
+        self.brain.bus.publish(event)
+        self._record_event(event)
 
     async def _feed(self) -> None:
         """演示事件源：弹幕 0.6~2.2s 一条，指标每 2s，礼物约 12s。
@@ -804,6 +816,7 @@ class ConsoleRuntime:
             await self._drain_setup()
             await self._drain_commands()
             await self._drain_danmu()
+            self._metric_heartbeat()
             await self._feed()
             await self.brain._tick()
             if self.streamer is not None:

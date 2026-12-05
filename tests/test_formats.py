@@ -26,6 +26,8 @@ def _brain(fmt: str, proactive: int = 0) -> LiveBrain:
     brain = LiveBrain(platform=MockPlatform("room-%s" % fmt),
                       settings=settings, room_id="room-%s" % fmt,
                       format_id=fmt)
+    # 本文件聚焦场景路由：开场白（start 即提交）会挤占短场景的播报窗口
+    brain.format.opening = lambda b: None
     return brain
 
 
@@ -185,3 +187,29 @@ def test_decline_when_format_mismatch():
     asyncio.run(scenario())
     sources = [r.task.source for r in brain.speech_results]
     assert "format:decline_song" in sources, "电商场不唱歌，礼貌婉拒"
+
+
+# ---------------------------------------------------------------- 开场白（V4.8）
+class _OpeningBrain:
+    class clock:
+        @staticmethod
+        def now():
+            return 0.0
+
+
+def test_opening_lines_for_all_formats():
+    """五场景开播开场白：自我介绍 + 欢迎 + 引导互动（合规：AI 身份明示）。"""
+    from livebrain.formats import available, create
+    for fid in available():
+        task = create(fid).opening(_OpeningBrain())
+        assert task is not None and task.source == "format:opening", fid
+        joined = "".join(task.sentences)
+        assert ("欢迎" in joined or "来啦" in joined), "要有欢迎语"
+        assert "AI" in joined or "虚拟" in joined or "逗哏" in joined,             "自我介绍要亮明身份"
+
+
+def test_start_submits_opening_first():
+    brain = _brain("chat")
+    del brain.format.opening                    # 恢复开场白（helper 默认禁用）
+    asyncio.run(brain.start())
+    assert brain._pending_speech and         brain._pending_speech[0].source == "format:opening"

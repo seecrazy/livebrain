@@ -46,6 +46,14 @@ class RoomFormat:
         """覆盖默认场控策略（同四阶段键，参数与情绪按场景定）。"""
         return {}
 
+    def opening(self, brain) -> Optional[SpeechTask]:
+        """开播开场白（V4.8）：自我介绍 + 欢迎 + 引导互动。
+
+        在 start() 后立即提交一次——真人主播开播第一件事是打招呼，
+        不是干等第一个问题。默认 None=该场景无开场白。
+        """
+        return None
+
     async def proactive(self, brain) -> Optional[SpeechTask]:
         """空闲时的主动节目推进（没人提问也要持续播）。
 

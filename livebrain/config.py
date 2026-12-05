@@ -45,6 +45,9 @@ class Settings:
 
     # 场控
     warmup_online: int = 50
+    # 暖场时间兜底：真实开播冷启动 0 观众也要按时进正题（真人主播行为），
+    # 无数据源（关模拟、无弹幕）时节奏引擎不停摆
+    warmup_timeout_s: float = 180.0
     valley_drop_ratio: float = 0.30    # 在线较 5 分钟峰值下降比例
     hysteresis_ticks: int = 2          # 状态切换需连续 N 个周期满足条件
 

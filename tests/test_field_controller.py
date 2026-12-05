@@ -64,3 +64,24 @@ def test_flicker_does_not_switch():
     assert fc.stage == WARMUP
     fc.update(60, 0.9)              # 重新 tick1
     assert fc.update(60, 0.9)[1] == EXPLAIN
+
+
+def test_warmup_timeout_enters_explain_without_audience():
+    """真实开播冷启动 0 观众：暖场够久自动进正题（节奏不停摆）。"""
+    settings = Settings(warmup_online=50, warmup_timeout_s=180.0,
+                        hysteresis_ticks=2)
+    fc = FieldController(settings)
+    assert fc.update(0, 1.0, now_s=100.0) is None   # 记暖场起点
+    assert fc.update(0, 1.0, now_s=280.0) is None   # 超时后滞回第 1 拍
+    change = fc.update(0, 1.0, now_s=281.0)         # 第 2 拍：切换
+    assert change and change[1] == "explain" and "timeout" in change[2]
+
+
+def test_warmup_timeout_needs_wallclock():
+    """不传 now_s（旧调用方式）：不启用时间兜底，人数门槛照旧。"""
+    settings = Settings(warmup_online=50, warmup_timeout_s=0.001,
+                        hysteresis_ticks=2)
+    fc = FieldController(settings)
+    for _ in range(5):
+        assert fc.update(0, 1.0) is None
+    assert fc.stage == WARMUP

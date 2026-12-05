@@ -156,6 +156,9 @@ class LiveBrain:
                 raise RuntimeError("形象资产未通过开播门禁：%s" % reason)
         self.platform.start(self.clock.now())
         self.compliance.arm(self.platform.compliance_profile)
+        opening = self.format.opening(self)          # 开场白（V4.8）
+        if opening is not None:
+            self._submit_speech(opening)
         self.mixed.begin(self.clock.now())
         preferred = getattr(self.format, "default_persona", "xiaotian")
         if preferred != self.persona.current.persona_id:
@@ -432,7 +435,7 @@ class LiveBrain:
         online = int(event.payload.get("online", 0))
         stock_ratio = float(event.payload.get("stock_ratio", 1.0))
         self.session.online = online
-        change = self.field.update(online, stock_ratio)
+        change = self.field.update(online, stock_ratio, now_s=event.ts)
         if change:
             old, new, reason = change
             self.session.stage = new

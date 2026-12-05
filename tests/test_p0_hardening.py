@@ -29,6 +29,7 @@ def test_slow_llm_does_not_block_judgment():
                           mid_budget_ms=3000),
         llm_script={"MOCK_PAIR": "这款含烟酰胺哈～"}, llm_latency_s=0.5,
         room_id="room-cc")
+    brain.format.opening = lambda b: None   # 断言聚焦判罚降级，排除开场白
     brain.schedule(0.05, danmu_event("room-cc", "u1", "MOCK_PAIR 敏感肌可以用吗", 0.1))
     brain.schedule(0.05, danmu_event("room-cc", "u2", "MOCK_PAIR 敏感肌可以用吗", 0.2))
 
@@ -58,6 +59,7 @@ def test_generation_discarded_in_human_mode():
                                         llm_reply_per_min=30),
                       llm_script={"MOCK_PAIR": "这款含烟酰胺哈～"},
                       llm_latency_s=0.3, room_id="room-hm")
+    brain.format.opening = lambda b: None   # 断言聚焦接管弃稿，排除开场白
     brain.schedule(0.05, danmu_event("room-hm", "u1", "MOCK_PAIR 敏感肌可以用吗", 0.1))
     brain.schedule(0.05, danmu_event("room-hm", "u2", "MOCK_PAIR 敏感肌可以用吗", 0.2))
 

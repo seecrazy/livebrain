@@ -14,6 +14,12 @@ class EcommerceFormat(RoomFormat):
     format_id = "ecommerce"
     display_name = "电商带货"
 
+    def opening(self, brain):
+        return build_task([
+            "宝宝们晚上好，欢迎来到直播间，我是 AI 主播，今天带的是烟酰胺焕亮精华～",
+            "先说好我是 AI 虚拟主播哈，价格成分有问必答，想听什么打在评论区～",
+        ], source="format:opening", origin="开播开场白", clock=brain.clock)
+
     def view(self, brain):
         product = brain.store.get(brain.session.current_sku)
         return {"当前讲品": product.name if product else "—",
@@ -62,6 +68,12 @@ class ChatFormat(RoomFormat):
         self._topic_pos = 0
         self.topics = list(self.TOPICS)     # 可被 --data 装载覆盖
         self._user_content = False          # --data 提供过内容则优先用户
+
+    def opening(self, brain):
+        return build_task([
+            "来啦？坐～我是暖暖，AI 陪聊主播，今晚咱们慢慢聊～",
+            "刚进来的宝宝扣个 1，让我看看今晚都有谁在，想聊什么打在评论区～",
+        ], source="format:opening", origin="开播开场白", clock=brain.clock)
 
     async def proactive(self, brain):
         if (brain.settings.creative_llm and not self._user_content):
@@ -155,6 +167,12 @@ class MusicFormat(RoomFormat):
              % (song, max(0, len(self.queue) - 1))],
             source="format:song_ack", origin=text, clock=brain.clock)
 
+    def opening(self, brain):
+        return build_task([
+            "晚上好呀，欢迎来到唱歌专场，AI 的嗓子、真心的歌单～",
+            "想听什么打在评论区，授权曲库里的都能安排，先来首暖场的～",
+        ], source="format:opening", origin="开播开场白", clock=brain.clock)
+
     async def proactive(self, brain):
         """节目推进：队首出歌报幕（演唱音轨 M3 接入，当前为报幕话术）。
         版权白名单不可 AI 生成：音乐授权是法律约束，必须用户/内置显式提供。"""
@@ -221,6 +239,12 @@ class StandupFormat(RoomFormat):
         return build_task([joke["setup"], joke["punch"]],
                           source="format:joke", origin="段子:%s" % joke["id"],
                           emotion="witty", clock=brain.clock)
+
+    def opening(self, brain):
+        return build_task([
+            "欢迎来到脱口秀专场！我是你们的 AI 段子手，今晚包袱管够～",
+            "想听什么主题的段子直接点，评论区点单，马上开讲！",
+        ], source="format:opening", origin="开播开场白", clock=brain.clock)
 
     async def proactive(self, brain):
         if self._resume_punch is not None:         # 从包袱续讲（P1-7）
@@ -308,6 +332,12 @@ class CrosstalkFormat(RoomFormat):
         self.script = list(self.SCRIPT)    # 可被 --data 装载覆盖
         self._user_content = False
         self._last_role = "B"              # 轮转基准：下一位该 A
+
+    def opening(self, brain):
+        return build_task([
+            "欢迎来到相声专场！我是逗哏的，旁边这位是捧哏的，咱俩今晚伺候各位～",
+            "老规矩一个包袱接一个包袱，各位坐稳了，想听哪段打在评论区～",
+        ], source="format:opening", origin="开播开场白", clock=brain.clock)
 
     async def proactive(self, brain):
         if (brain.settings.creative_llm and not self._user_content):
