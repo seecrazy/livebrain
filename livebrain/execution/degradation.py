@@ -73,14 +73,23 @@ class CapabilityChain:
         return self.providers[self._index].name
 
     def acquire(self) -> Optional[object]:
-        """返回当前可用 provider；全部熔断返回 None。"""
-        n = len(self.providers)
-        for offset in range(n):
-            pos = (self._index + offset) % n
-            provider = self.providers[pos]
+        """返回可用 provider：永远从最高优先级开始选；全部熔断返回 None。
+
+        从头选而不是停在当前位：主 provider 熔断冷却（半开探测）后能自动
+        切回——否则一次熔断就永久停在 backup 上（2026-12-05 实测：真实
+        LLM 超时熔断一次后 mock 一直顶班，AI 原创全变 mock 兜底句）。
+        熔断中的 breaker.allow() 是 O(1) 时间检查，不增加正常调用延迟。
+        """
+        for pos, provider in enumerate(self.providers):
             if self.breakers[provider.name].allow():
+                if pos != self._index:
+                    self._index = pos
                 return provider
         return None
+
+    def is_degraded(self) -> bool:
+        """当前顶班的是否非最高优先级 provider（主链熔断中）。"""
+        return self._index != 0
 
     def report_success(self, provider) -> None:
         self.breakers[provider.name].record_success()

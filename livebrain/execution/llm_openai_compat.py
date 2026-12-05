@@ -44,6 +44,7 @@ class OpenAICompatProvider:
                  model: str = "",
                  timeout_s: float = 15.0,
                  temperature: float = 0.7,
+                 extra_body: Optional[Dict] = None,
                  transport: Optional[Callable] = None) -> None:
         self.name = name
         self.base_url = (base_url or os.environ.get("LIVEBRAIN_LLM_BASE_URL", "")
@@ -53,6 +54,9 @@ class OpenAICompatProvider:
         self.model = model or os.environ.get("LIVEBRAIN_LLM_MODEL", "")
         self.timeout_s = timeout_s
         self.temperature = temperature
+        # 端点私有参数（如 BigModel thinking 开关），合并进请求体；
+        # 非标字段只由调用方显式给（见 console._build_llm_provider）
+        self.extra_body = dict(extra_body) if extra_body else {}
         self.transport = transport or _urllib_post
         if not self.base_url or not self.model:
             # 构造不抛错（降级链要求可实例化），调用时统一报 ProviderError
@@ -71,7 +75,7 @@ class OpenAICompatProvider:
         if self._misconfigured:
             raise ProviderError("%s: base_url/model 未配置" % self.name)
         body = {"model": self.model, "messages": messages,
-                "temperature": self.temperature}
+                "temperature": self.temperature, **self.extra_body}
         headers = {"Content-Type": "application/json",
                    "Authorization": "Bearer %s" % self.api_key}
         loop = asyncio.get_running_loop()

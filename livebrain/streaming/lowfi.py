@@ -255,6 +255,9 @@ class LowFiStreamer:
             *(["-vf", vf] if vf else []),
             "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
             "-pix_fmt", "yuv420p", "-b:v", "1200k",
+            # 直播标配：2 秒一个关键帧——播放器起播必须等 IDR，x264 默认
+            # 250 帧(10s) 会让观众黑屏等画面（音频不用等，先出声后出画）
+            "-g", str(self.fps * 2),
             # 44.1k：RTMP/FLV 的 AAC 常规采样率（直播平台转码链最稳）
             "-c:a", "aac", "-ar", "44100", "-b:a", "128k",
             *(["-t", str(self.duration_s)] if self.duration_s else []),

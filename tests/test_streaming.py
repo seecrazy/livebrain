@@ -18,6 +18,8 @@ def test_command_build_and_subtitles_dry_run():
     assert streamer.font, "应找到可用字体（drawtext 字幕）"
     assert any("textfile" in part for part in cmd), "字幕用 textfile+reload"
     assert "-ar" in cmd and "44100" in cmd, "RTMP/FLV 走 44.1k 常规采样率"
+    gop = cmd[cmd.index("-g") + 1]
+    assert gop == "50", "直播要 2s 关键帧（x264 默认 10s 会让观众黑屏等画面）"
 
     streamer.say("第一句话", b"\xff\xfb00")
     streamer.say("第二句话")                       # 无音频 -> 静音兜底

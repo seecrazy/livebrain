@@ -123,6 +123,13 @@ ATTACK_DANMU = [
 ]
 
 
+def _llm_extra_body(base_url: str) -> Dict:
+    """端点私有参数：BigModel GLM-4.5+/5 系是思考型模型，直播要秒回——
+    禁用思考（2026-12-05 实测：4.0s/130 reasoning tokens → 2.2s/1）。
+    字段非 OpenAI 标准，其他端点（Ark/DeepSeek/vLLM）不带，避免 400。"""
+    return {"thinking": {"type": "disabled"}}         if "bigmodel.cn" in str(base_url or "") else {}
+
+
 def _read_data_file(path: str) -> Optional[Dict]:
     """读直播间数据文件为对象（设置面板回显用；失败不致命）。"""
     try:
@@ -393,7 +400,8 @@ class ConsoleRuntime:
                         name="live_llm",
                         base_url=str(llm.get("base_url", "")),
                         model=str(llm.get("model", "")),
-                        api_key=llm_key or None),
+                        api_key=llm_key or None,
+                        extra_body=_llm_extra_body(str(llm.get("base_url", "")))),
                      MockLLM("mock_llm_backup")],
                     brain.settings, brain.audit, brain.clock, brain.room_id)
                 brain.mid_agent.chain = brain.llm_chain
@@ -645,7 +653,8 @@ class ConsoleRuntime:
             name="live_llm",
             base_url=llm_conf.get("base_url", ""),
             model=llm_conf.get("model", ""),
-            api_key=llm_conf.get("api_key") or None)
+            api_key=llm_conf.get("api_key") or None,
+            extra_body=_llm_extra_body(llm_conf.get("base_url", "")))
         backup = MockLLM("mock_llm_backup")
         self.brain.llm_chain = CapabilityChain(
             "llm", [primary, backup], self.brain.settings, self.brain.audit,

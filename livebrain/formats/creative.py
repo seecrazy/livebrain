@@ -54,13 +54,21 @@ class CreativeWriter:
         if provider is None:
             self._audit("creative_fallback", kind, reason="all_providers_open")
             return None
+        if hasattr(chain, "is_degraded") and chain.is_degraded():
+            # 主链熔断、backup（mock）在顶班：mock 的固定兜底句与场景画风
+            # 无关还句句相同——不冒充 AI 原创，让位给场景内置内容
+            self._audit("creative_fallback", kind, reason="llm_degraded")
+            return None
         messages = [
             {"role": "system", "content": CREATIVE_PROMPTS[kind]},
             {"role": "user", "content": user_prompt},
         ]
         try:
+            # 创作超时：中轨预算(4s)对思考型模型太紧（实测 glm 思考一次
+            # 4~15s）；禁思考后 2~3s，8s 做网络抖动上限
+            budget = max(settings.mid_budget_ms / 1000.0, 8.0)
             raw = await asyncio.wait_for(
-                provider.chat(messages), timeout=settings.mid_budget_ms / 1000.0)
+                provider.chat(messages), timeout=budget)
             chain.report_success(provider)
         except Exception:                       # 任何 provider 失败都回落，直播不冷场
             chain.report_failure(provider)

@@ -146,6 +146,56 @@ class StrategyStub:
     name = "explain"
 
 
+# --------------------------------------------- 熔断恢复与创作防线（实测修复）
+def test_breaker_recovers_to_primary_after_cooldown():
+    """主链熔断切 backup 后，冷却到期 acquire 必须切回主链（优先级链语义）。
+
+    2026-12-05 实测教训：旧实现停在 backup 上永不回切，真实 LLM 一次
+    熔断后 AI 原创全变 mock 兜底句，直播间同句刷屏。
+    """
+    from livebrain.data.audit import AuditLog
+    clock = FakeClock()
+    settings = Settings()
+    chain = CapabilityChain(
+        "llm", [MockLLM("p"), MockLLM("b")], settings, AuditLog(), clock, "r1")
+    primary = chain.providers[0]
+
+    # 主链连续失败至熔断，切到 backup
+    for _ in range(settings.breaker_threshold + 1):
+        chain.report_failure(primary)
+    assert chain.current_name() == "b" and chain.is_degraded()
+    assert chain.acquire() is chain.providers[1], "熔断期内用 backup"
+
+    clock.advance(settings.breaker_cooldown_s + 1)      # 冷却到期：半开探测
+    assert chain.acquire() is primary, "冷却后必须回切最高优先级"
+    assert not chain.is_degraded()
+
+
+def test_creative_writer_degraded_never_fakes_ai_content():
+    """主链熔断、mock 顶班时：AI 原作让位给场景内置内容，不冒充。"""
+    from livebrain.data.audit import AuditLog
+    from livebrain.formats.creative import CreativeWriter
+
+    class BrainStub:
+        class _NS:
+            mid_budget_ms = 4000
+        settings = _NS()
+        llm_chain = CapabilityChain("llm", [MockLLM("p"), MockLLM("b")],
+                                    Settings(), AuditLog(), FakeClock(), "r1")
+        audit = AuditLog()
+        room_id = "r1"
+
+    brain = BrainStub()
+    chain = brain.llm_chain
+    for _ in range(Settings().breaker_threshold + 1):
+        chain.report_failure(chain.providers[0])       # 主链熔断
+    assert chain.is_degraded()
+
+    writer = CreativeWriter(brain)
+    result = asyncio.run(writer.generate("topic", "人设：暖暖。抛个话题", 1))
+    assert result is None, "降级态不得把 mock 兜底句当 AI 话题返回"
+
+
 def test_mid_track_success_path():
     settings = Settings()
     ok_llm = MockLLM("ok", script={"敏感": "敏感肌可以先在耳后局部试用哈～"})

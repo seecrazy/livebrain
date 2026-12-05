@@ -357,6 +357,14 @@ def _mk_push_runtime(tmp_path, **kw):
                               "conf", "runtime.json")), **kw)
 
 
+def test_llm_extra_body_bigmodel_only():
+    """BigModel（GLM-4.5+/5 思考模型）自动禁思考；其他端点不带非标字段。"""
+    from livebrain.console.__main__ import _llm_extra_body
+    assert _llm_extra_body("https://open.bigmodel.cn/api/paas/v4") ==         {"thinking": {"type": "disabled"}}
+    assert _llm_extra_body("https://ark.cn-beijing.volces.com/api/v3") == {}
+    assert _llm_extra_body("") == {}
+
+
 def test_push_compose_and_masking(tmp_path):
     """server+key 拼接完整地址；密钥在任何对外视图里只露尾 4 位。"""
     runtime = _mk_push_runtime(tmp_path)
