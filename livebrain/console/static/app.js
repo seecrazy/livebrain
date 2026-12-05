@@ -82,8 +82,8 @@ const TRACK_TAG = {
   fallback: ["fallback", "兜底"],
 };
 
-function chip(text, cls) {
-  return `<span class="chip ${cls || ""}">${text}</span>`;
+function chip(text, cls, title) {
+  return `<span class="chip ${cls || ""}"${title ? ` title="${escapeHtml(title)}"` : ""}>${text}</span>`;
 }
 
 /* 渲染去抖：同一区块载荷没变就跳过重渲，避免 800ms 轮询引发的
@@ -166,7 +166,8 @@ function renderTopbar(s) {
                         danmu.status === "live" ? "mode-ai" : "rtmp-dead") : "",
         push.on ? chip(
             `推流 <b>${push.status === "alive" ? "✓" : "✗"}</b>${push.demo ? " · 模拟数据" : ""}`,
-            push.status === "alive" ? "mode-ai" : "rtmp-dead") : "",
+            push.status === "alive" ? "mode-ai" : "rtmp-dead",
+            push.status === "alive" ? push.target : (push.error || push.target)) : "",
       ].join("");
     });
   }

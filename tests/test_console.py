@@ -577,6 +577,73 @@ def test_feed_skips_simulation_when_danmu_live(tmp_path):
     assert published == []
 
 
+# ------------------------------------------------- 挂起防护（2026-12-05 实测修复）
+class _HangTTS:
+    """stream() 永不返回的假 edge-tts：复现网络挂起。"""
+
+    def __init__(self, text, voice):
+        pass
+
+    async def stream(self):
+        await asyncio.sleep(30)
+        yield {"type": "audio", "data": b"x"}
+
+
+def test_pump_tts_hang_is_bounded(tmp_path, monkeypatch):
+    """edge-tts 挂起不得拖死事件循环：超时后静音兜底、句子照常入队。"""
+    import types
+    import sys as _sys
+    import livebrain.console.__main__ as cm
+    monkeypatch.setattr(cm, "_TTS_TIMEOUT_S", 0.2)
+    monkeypatch.setitem(_sys.modules, "edge_tts",
+                        types.SimpleNamespace(Communicate=_HangTTS))
+    runtime = _mk_push_runtime(tmp_path)
+
+    class FakeStreamer:
+        def say(self, sentence, mp3=b""):
+            return SpeechClip(sentence, mp3)
+
+    runtime.streamer = FakeStreamer()
+    runtime._speech_q.append(("u1", "网络挂起时的话术"))
+    t0 = time.monotonic()
+    runtime.loop.run_until_complete(runtime._pump_stream())
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5, "挂起的 TTS 必须被超时截断（实测 %.1fs）" % elapsed
+    clip = runtime._clips[("u1", "网络挂起时的话术")]
+    assert clip.mp3 == b"", "超时后走静音兜底"
+
+
+def test_playback_wait_deadline_without_clip(tmp_path, monkeypatch):
+    """句子永远等不到 clip（如 TTS 全挂）时，节奏闸到期必须放行。"""
+    import livebrain.console.__main__ as cm
+    monkeypatch.setattr(cm, "_PLAYBACK_DEADLINE_S", 0.3)
+    runtime = _mk_push_runtime(tmp_path)
+    runtime.streamer = object()                 # 非 None 即进入等待路径
+    t0 = time.monotonic()
+    runtime.loop.run_until_complete(runtime._playback_wait("u1", "句子"))
+    elapsed = time.monotonic() - t0
+    assert 0.2 <= elapsed < 5, "死线必须生效且不无限等（实测 %.1fs）" % elapsed
+
+
+def test_push_state_error_masks_secrets(tmp_path):
+    """ffmpeg stderr 常带完整推流 URL：上屏前必须抹掉串流密钥。"""
+    runtime = _mk_push_runtime(tmp_path)
+    runtime.rtmp_key = "s3cret-9f2c"
+
+    class DeadStreamer:
+        last_error = "推流失败 rtmp://h/live?s3cret-9f2c 连接被拒"
+
+        def healthy(self):
+            return False
+
+    runtime.streamer = DeadStreamer()
+    push = runtime._extra_state()["push"]
+    assert push["status"] == "dead"
+    assert "s3cret-9f2c" not in push["error"]
+    assert "***" in push["error"] and "连接被拒" in push["error"]
+    assert "s3cret-9f2c" not in push["target"]
+
+
 def test_saved_danmu_conf_attrs(tmp_path):
     runtime = _mk_push_runtime(tmp_path, danmu_conf={"room_id": "6",
                                                      "cookie": "SESSDATA=x"})

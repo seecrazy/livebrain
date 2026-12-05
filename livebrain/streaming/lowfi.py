@@ -95,15 +95,17 @@ def _filter_safe(path: str) -> bool:
 
 
 def _fontfile_arg(path: str) -> str:
-    """路径转成可裸拼进 ffmpeg filter 串的形式。
+    """路径转成 filtergraph 选项值：单引号包裹 + 盘符冒号转义。
 
-    反斜杠统一正斜杠；Windows 盘符冒号（如 C:/）会截断 filter 选项，
-    需转义成 ``C\\:``。调用方仍需保证路径不含空格/引号（_filter_safe）。
+    实测（ffmpeg 9.1 / Windows，2026-12-05）：``C\\:/x`` 裸拼在冒号处
+    截断（No option name near '/x'）；只加引号 ``'C:/x'`` 同样截断；
+    **引号 + ``\\:`` 转义**才有效。POSIX 路径无冒号，引号无害，统一走
+    这一种写法。调用方仍需保证路径不含空格/引号（_filter_safe）。
     """
     p = path.replace("\\", "/")
     if len(p) > 1 and p[1] == ":":
         p = p[0] + "\\:" + p[2:]
-    return p
+    return "'%s'" % p
 
 
 def _safe_subtitle_dir() -> str:
@@ -232,13 +234,13 @@ class LowFiStreamer:
     def _drawtext_filters(self) -> List[str]:
         filters = []
         if self.font and self.text_overlay:
-            font_arg = _fontfile_arg(self.font)
+            font_arg = _fontfile_arg(self.font)      # 已含引号与盘符转义
             filters.append(
                 "drawtext=fontfile=%s:text='%s':fontcolor=white@0.9:"
                 "fontsize=22:x=(w-text_w)/2:y=28"
                 % (font_arg, AI_LABEL))
             filters.append(
-                "drawtext=fontfile=%s:textfile='%s':reload=1:fontcolor=white:"
+                "drawtext=fontfile=%s:textfile=%s:reload=1:fontcolor=white:"
                 "fontsize=34:x=(w-text_w)/2:y=h-140:box=1:boxcolor=black@0.55:"
                 "boxborderw=14" % (font_arg, _fontfile_arg(self.subtitle_path)))
         return filters
@@ -357,6 +359,10 @@ class LowFiStreamer:
             while need > 1e-6 and chunk:
                 self._write(chunk)
                 need -= chunk_s
+        # 走到这里 = 前面的音频已被时间线追上（上面的等待），前一句视为播完：
+        # 不置位会让并发排队的句子（打断重建/积压场景）等到死线
+        if self._playing:
+            self._playing[1].done.set()
         self._playing = [time.monotonic() + max(0.0, self._timeline - self._wall()),
                          clip]
 

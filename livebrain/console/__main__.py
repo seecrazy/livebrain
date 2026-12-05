@@ -47,6 +47,11 @@ from ..data import avatar_store as avatar_mod
 from .roomdata import format_content_loaded, load_room_data, load_room_dict
 from .server import ConsoleHub, serve
 
+# 单句 TTS 合成的墙上超时：edge-tts 网络挂起不能拖死整个事件循环
+_TTS_TIMEOUT_S = 20.0
+# 节奏闸兜底死线：TTS 超时(20s) + 一句话播放时长上浮，正常路径远够
+_PLAYBACK_DEADLINE_S = 90.0
+
 # 页面配置持久化位置（含 api_key，加入 .gitignore 不入库）
 RUNTIME_CONF = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -519,6 +524,7 @@ class ConsoleRuntime:
                 # 真实弹幕已在线时，模拟开关即使开着也不标"模拟数据"
                 "demo": self.demo_feed and not self._danmu_live(),
                 "restarts": self._streamer_restarts,
+                "error": self._push_error(),
             },
             "danmu": {
                 "on": bool(self.danmu_room),
@@ -537,6 +543,23 @@ class ConsoleRuntime:
         if not server or not key:
             return None
         return server.rstrip("/") + "/" + key.lstrip("/")
+
+    def _mask_secret(self, text: str) -> str:
+        """把串流密钥等机密从任意文本里抹掉（ffmpeg stderr 常带完整 URL）。"""
+        out = str(text or "")
+        llm_conf = self._runtime_llm_conf or {}
+        for secret in (self.rtmp_key, self._saved_rtmp_key,
+                       llm_conf.get("api_key"), self._saved_llm_key):
+            if secret:
+                out = out.replace(str(secret), "***")
+        return out
+
+    def _push_error(self) -> str:
+        """推流器 stderr 末尾（脱敏、截断），诊断用。"""
+        if self.streamer is None:
+            return ""
+        return self._mask_secret(
+            getattr(self.streamer, "last_error", ""))[:160]
 
     def _masked_target(self) -> str:
         """给页面/日志看的推流地址：密钥绝不明文（尾 4 位提示定位用）。"""
@@ -598,7 +621,7 @@ class ConsoleRuntime:
         """真实推流的节奏闸：等这句话在直播里播完再放行下一句（无推流秒过）。"""
         if self.streamer is None:
             return
-        deadline = time.monotonic() + 300          # 兜底：单句极端上限
+        deadline = time.monotonic() + _PLAYBACK_DEADLINE_S   # 兜底死线
         while time.monotonic() < deadline:
             if self.streamer is None:
                 return
@@ -768,16 +791,17 @@ class ConsoleRuntime:
             await self._drain_danmu()
             await self._feed()
             await self.brain._tick()
-            await self._pump_stream()
             if self.streamer is not None:
-                self._watch_streamer()          # 推流看护（批1 可靠性）
+                self._watch_streamer()          # 推流看护先于泵：死了先救
+            await self._pump_stream()
             await asyncio.sleep(0.05)
 
     def _watch_streamer(self) -> None:
         """ffmpeg 崩溃：告警（含 stderr 原因）+ 自动重启（限 2 次），再崩停用。"""
         if self.streamer is None or self.streamer.healthy():
             return
-        detail = (getattr(self.streamer, "last_error", "") or "").strip()
+        detail = self._mask_secret(
+            getattr(self.streamer, "last_error", "")).strip()
         try:
             self.streamer.stop()
         except Exception:
@@ -811,15 +835,21 @@ class ConsoleRuntime:
             mp3 = b""
             try:
                 import edge_tts
-                voice = self.brain.persona.current.voice \
-                    if hasattr(self.brain.persona.current, "voice") \
-                    else "zh-CN-XiaoxiaoNeural"
-                communicate = edge_tts.Communicate(sentence, voice)
-                mp3 = b"".join(chunk["data"]
-                               async for chunk in communicate.stream()
-                               if chunk.get("type") == "audio")
+
+                async def _synth() -> bytes:
+                    voice = self.brain.persona.current.voice \
+                        if hasattr(self.brain.persona.current, "voice") \
+                        else "zh-CN-XiaoxiaoNeural"
+                    chunks = [chunk["data"] async for chunk
+                              in edge_tts.Communicate(sentence, voice).stream()
+                              if chunk.get("type") == "audio"]
+                    return b"".join(chunks)
+
+                # 无超时的网络 await 会挂死整个循环（心跳/看护/模拟数据
+                # 同循环，2026-12-05 实测挂起 160s+ 全停）
+                mp3 = await asyncio.wait_for(_synth(), timeout=_TTS_TIMEOUT_S)
             except Exception:
-                mp3 = b""                            # 离线/限流：静音垫+字幕照走
+                mp3 = b""                            # 离线/限流/超时：静音垫+字幕照走
             self._clips[(uid, sentence)] = self.streamer.say(sentence, mp3)
 
     def stop(self) -> None:
